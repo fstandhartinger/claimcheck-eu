@@ -3,6 +3,7 @@
 
   const lang = document.body.dataset.lang || "de";
   const pagePath = document.body.dataset.path || "/";
+  const defaultFolderId = document.body.dataset.folderId || "";
   const isEn = lang === "en";
   const isInternal = new URLSearchParams(window.location.search).get("internal") === "1";
 
@@ -36,13 +37,54 @@
       .replace(/"/g, "&quot;");
   }
 
-  // ---------- Scanner Widget ----------
+  function extractErrMsg(data, fallback) {
+    if (!data) return fallback;
+    if (typeof data.error === "string" && data.error) return data.error;
+    if (typeof data.detail === "string" && data.detail) return data.detail;
+    if (Array.isArray(data.detail) && data.detail.length) {
+      return data.detail.map((d) => d.msg || "").filter(Boolean).join("; ") || fallback;
+    }
+    return fallback;
+  }
+
+  function renderFindingCardHtml(f, enMode) {
+    const steps = (f.checklist || []).map((s) => `<li>${escHtml(s)}</li>`).join("");
+    const proofLine = f.per_se_ban
+      ? `<strong>${enMode ? "Per-se Prohibition" : "Per-se-Verbot"}:</strong> ${escHtml(f.required_proof)}`
+      : `<strong>${enMode ? "Missing Proof Probability" : "Beleg-fehlt-Wahrscheinlichkeit"}:</strong> ${f.missing_evidence_pct} % — ${escHtml(f.required_proof)}`;
+    return `
+      <article id="finding-${f.index}" class="finding-card sev-${escHtml(f.risk_level)}">
+        <div class="finding-top">
+          <span class="traffic-badge badge-${escHtml(f.risk_level)}">#${f.index} · ${escHtml(f.risk_label)} (${f.risk_probability_pct} %)</span>
+          <span class="finding-meta">${escHtml(f.empco_code)}</span>
+        </div>
+        <blockquote class="finding-quote">„${escHtml(f.quote)}“</blockquote>
+        <p class="finding-detail"><strong>${enMode ? "Criterion" : "Kriterium"}:</strong> ${escHtml(f.empco_title)}</p>
+        <p class="finding-detail">${proofLine}</p>
+        <ul class="finding-checklist">${steps}</ul>
+      </article>
+    `;
+  }
+
+  function triggerCsvDownload(csvText, filename) {
+    const blob = new Blob(["\uFEFF" + csvText], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  // ---------- Main Scanner Widget ----------
   const scanForm = document.getElementById("scan-form");
   let activeTab = scanForm ? (scanForm.dataset.defaultTab || "text") : "text";
   let lastReport = null;
 
   if (scanForm) {
-    const tabBtns = document.querySelectorAll(".tab-btn");
+    const tabBtns = Array.from(document.querySelectorAll(".tab-btn"));
     const panels = document.querySelectorAll(".tab-panel");
     const copyInput = document.getElementById("copy-input");
     const urlInput = document.getElementById("url-input");
@@ -61,22 +103,45 @@
       panels.forEach((p) => p.classList.toggle("active", p.dataset.panel === mode));
     }
 
-    tabBtns.forEach((b) => b.addEventListener("click", () => setTab(b.dataset.tab)));
+    tabBtns.forEach((b, idx) => {
+      b.addEventListener("click", () => setTab(b.dataset.tab));
+      b.addEventListener("keydown", (ev) => {
+        if (ev.key === "ArrowRight" || ev.key === "ArrowLeft") {
+          ev.preventDefault();
+          const next = tabBtns[(idx + 1) % tabBtns.length];
+          setTab(next.dataset.tab);
+          next.focus();
+        }
+      });
+    });
 
-    document.querySelectorAll(".chip-btn[data-example]").forEach((btn) => {
+    const chipBtns = document.querySelectorAll(".chip-btn[data-example]");
+    chipBtns.forEach((btn) => {
       btn.addEventListener("click", () => {
         const key = btn.dataset.example;
         const ex = (window.CLAIMCHECK_EXAMPLES || {})[key];
         if (!ex) return;
+        chipBtns.forEach((c) => c.classList.remove("active"));
+        btn.classList.add("active");
         setTab("text");
-        if (copyInput) copyInput.value = ex.text;
+        if (copyInput) {
+          copyInput.value = ex.text;
+          copyInput.focus();
+        }
         track("example_clicked");
       });
     });
 
-    function showError(msg) {
+    function showError(msg, upgradeCta) {
       if (!errorBox) return;
-      errorBox.textContent = msg;
+      errorBox.classList.remove("alert-error", "alert-upgrade");
+      if (upgradeCta) {
+        errorBox.classList.add("alert-upgrade");
+        errorBox.innerHTML = `<div class="alert-row"><span>${escHtml(msg)}</span><a href="#pricing" class="btn btn-sm btn-primary">${isEn ? "Upgrade Now (from €29/mo) →" : "Zu den Plänen (ab 29 €/Mo) →"}</a></div>`;
+      } else {
+        errorBox.classList.add("alert-error");
+        errorBox.textContent = msg;
+      }
       errorBox.classList.remove("hidden");
     }
 
@@ -93,20 +158,21 @@
         container.textContent = "";
         return;
       }
-      // Build non-overlapping sorted intervals from findings
+      // Unicode codepoint array matches Python character offsets even with emojis (fixes M6!)
+      const chars = Array.from(text);
       const spans = (findings || [])
-        .filter((f) => typeof f.start === "number" && typeof f.end === "number" && f.end > f.start && f.end <= text.length)
+        .filter((f) => typeof f.start === "number" && typeof f.end === "number" && f.end > f.start && f.end <= chars.length)
         .sort((a, b) => a.start - b.start);
 
       let html = "";
       let cursor = 0;
       for (const sp of spans) {
         if (sp.start < cursor) continue;
-        html += escHtml(text.slice(cursor, sp.start));
-        html += `<a href="#finding-${sp.index}" class="hl hl-${escHtml(sp.risk_level)}"><span class="hl-num">#${sp.index}</span>${escHtml(text.slice(sp.start, sp.end))}</a>`;
+        html += escHtml(chars.slice(cursor, sp.start).join(""));
+        html += `<a href="#finding-${sp.index}" class="hl hl-${escHtml(sp.risk_level)}"><span class="hl-num">#${sp.index}</span>${escHtml(chars.slice(sp.start, sp.end).join(""))}</a>`;
         cursor = sp.end;
       }
-      html += escHtml(text.slice(cursor));
+      html += escHtml(chars.slice(cursor).join(""));
       container.innerHTML = html;
     }
 
@@ -120,44 +186,41 @@
       badge.textContent = report.overall.level === "high_risk"
         ? (isEn ? "High Risk" : "Hochrisiko")
         : report.overall.level === "evidence_needed"
-          ? (isEn ? "Evidence Missing" : "Beleg fehlt")
+          ? (isEn ? "Review / Partial" : "Prüfung / Beleg nötig")
           : (isEn ? "Low Risk" : "Unkritisch");
 
       document.getElementById("overall-title").textContent = report.overall.label;
+
+      const covEl = document.getElementById("coverage-note");
+      if (covEl && report.coverage) {
+        const c = report.coverage;
+        covEl.textContent = isEn
+          ? `Coverage: ${c.checked} of ${c.total} sentences checked${c.complete ? " (complete)" : " — upgrade for up to 30 sentences/scan"}`
+          : `Prüfabdeckung: ${c.checked} von ${c.total} Sätzen geprüft${c.complete ? " (vollständig)" : " — für bis zu 30 Sätze/Prüfung auf Shop/Agentur erweitern"}`;
+      }
+
       document.getElementById("kpi-high").textContent = String(report.counts.high_risk);
       document.getElementById("kpi-evidence").textContent = String(report.counts.evidence_needed);
       document.getElementById("kpi-low").textContent = String(report.counts.low_risk);
       document.getElementById("kpi-latency").textContent = `${(report.engine.total_latency_ms / 1000).toFixed(1)} s`;
-      document.getElementById("kpi-engine").textContent = `${report.engine.model} · ${(report.engine.tier || "eu").toUpperCase()}-TEE`;
+      const teeTag = report.engine.tee ? "-TEE" : "";
+      document.getElementById("kpi-engine").textContent = `${report.engine.model} · ${(report.engine.tier || "eu").toUpperCase()}${teeTag}`;
 
       renderHighlightedCopy(report.analyzed_text_preview, report.findings);
 
       const list = document.getElementById("findings-list");
-      list.innerHTML = (report.findings || []).map((f) => {
-        const steps = (f.checklist || []).map((s) => `<li>${escHtml(s)}</li>`).join("");
-        return `
-          <article id="finding-${f.index}" class="finding-card sev-${escHtml(f.risk_level)}">
-            <div class="finding-top">
-              <span class="traffic-badge badge-${escHtml(f.risk_level)}">#${f.index} · ${escHtml(f.risk_label)} (${f.risk_probability_pct} %)</span>
-              <span class="finding-meta">${escHtml(f.empco_code)}</span>
-            </div>
-            <blockquote class="finding-quote">„${escHtml(f.quote)}“</blockquote>
-            <p class="finding-detail"><strong>${isEn ? "Criterion" : "Kriterium"}:</strong> ${escHtml(f.empco_title)}</p>
-            <p class="finding-detail"><strong>${isEn ? "Missing Proof Probability" : "Beleg-fehlt-Wahrscheinlichkeit"}:</strong> ${f.missing_evidence_pct} % — ${escHtml(f.required_proof)}</p>
-            <ul class="finding-checklist">${steps}</ul>
-          </article>
-        `;
-      }).join("");
+      list.innerHTML = (report.findings || []).map((f) => renderFindingCardHtml(f, isEn)).join("");
 
       document.getElementById("result-legal-note").textContent = report.legal_notice || "";
 
       if (report.free_remaining && meterText) {
         meterText.innerHTML = isEn
-          ? `Free (0 login): <strong>${report.free_remaining.text}</strong> text · <strong>${report.free_remaining.url}</strong> URL left`
-          : `Kostenlos (0 Login): <strong>${report.free_remaining.text}</strong> Texte · <strong>${report.free_remaining.url}</strong> URL frei`;
+          ? `Free (no login): <strong>${report.free_remaining.text}</strong> texts &amp; <strong>${report.free_remaining.url}</strong> URL left`
+          : `Kostenlos: <strong>${report.free_remaining.text}</strong> Texte &amp; <strong>${report.free_remaining.url}</strong> URL frei`;
       }
 
-      resultBox.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      // Uses scroll-margin-top: 84px so result header is NEVER hidden behind sticky header (fixes M5!)
+      resultBox.scrollIntoView({ behavior: "smooth", block: "start" });
     }
 
     scanForm.addEventListener("submit", async (e) => {
@@ -165,6 +228,7 @@
       clearError();
 
       const payload = { mode: activeTab, lang };
+      if (defaultFolderId) payload.client_folder_id = defaultFolderId;
       if (activeTab === "url") {
         payload.url = (urlInput ? urlInput.value : "").trim();
         if (!payload.url) {
@@ -191,7 +255,10 @@
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
-          showError(data.error || (isEn ? "Scan failed. Please try again." : "Prüfung fehlgeschlagen. Bitte erneut versuchen."));
+          showError(
+            extractErrMsg(data, isEn ? "Scan failed. Please try again." : "Prüfung fehlgeschlagen. Bitte erneut versuchen."),
+            res.status === 429 || data.code === "free_limit_reached"
+          );
           return;
         }
         renderReport(data);
@@ -208,15 +275,7 @@
     if (csvBtn) {
       csvBtn.addEventListener("click", () => {
         if (!lastReport || !lastReport.exports) return;
-        const blob = new Blob(["\uFEFF" + lastReport.exports.csv], { type: "text/csv;charset=utf-8;" });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = "claimcheck-eu-empco-report.csv";
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        URL.revokeObjectURL(url);
+        triggerCsvDownload(lastReport.exports.csv, "claimcheck-eu-empco-report.csv");
         track("export_clicked");
       });
     }
@@ -234,30 +293,52 @@
         } catch (_err) {}
       });
     }
+
+    const printBtn = document.getElementById("btn-print-report");
+    if (printBtn) {
+      printBtn.addEventListener("click", () => {
+        window.print();
+        track("export_clicked");
+      });
+    }
   }
 
-  // ---------- Stripe Checkout ----------
+  // ---------- Stripe Checkout (fixes M2!) ----------
   const checkoutBtns = document.querySelectorAll(".checkout-btn[data-plan]");
   const b2bCheck = document.getElementById("checkout-b2b-check");
+  const consentBar = document.getElementById("consent-bar");
   const checkoutErr = document.getElementById("checkout-error");
+
+  if (b2bCheck && consentBar) {
+    b2bCheck.addEventListener("change", () => {
+      if (b2bCheck.checked) {
+        consentBar.classList.remove("has-error");
+        if (checkoutErr) checkoutErr.classList.add("hidden");
+        document.querySelectorAll(".btn-inline-error").forEach((el) => el.classList.add("hidden"));
+      }
+    });
+  }
 
   checkoutBtns.forEach((btn) => {
     btn.addEventListener("click", async () => {
-      if (checkoutErr) {
-        checkoutErr.classList.add("hidden");
-        checkoutErr.textContent = "";
-      }
+      const plan = btn.dataset.plan;
+      const inlineErr = document.querySelector(`[data-btn-err="${plan}"]`);
+      if (checkoutErr) { checkoutErr.classList.add("hidden"); checkoutErr.textContent = ""; }
+      if (inlineErr) { inlineErr.classList.add("hidden"); inlineErr.textContent = ""; }
+
       if (!b2bCheck || !b2bCheck.checked) {
-        if (checkoutErr) {
-          checkoutErr.textContent = isEn
-            ? "Please tick the B2B & Terms confirmation box above before starting Stripe Checkout."
-            : "Bitte bestätigen Sie oben das B2B- & AGB/AVV-Kästchen vor dem Start von Stripe Checkout.";
-          checkoutErr.classList.remove("hidden");
+        const msg = isEn
+          ? "Please tick the B2B & Terms/DPA confirmation box above before starting Stripe Checkout."
+          : "Bitte bestätigen Sie oben das B2B- & AGB/AVV-Kästchen vor dem Start von Stripe Checkout.";
+        if (inlineErr) { inlineErr.textContent = msg; inlineErr.classList.remove("hidden"); }
+        if (checkoutErr) { checkoutErr.textContent = msg; checkoutErr.classList.remove("hidden"); }
+        if (consentBar) {
+          consentBar.classList.add("has-error");
+          consentBar.scrollIntoView({ behavior: "smooth", block: "center" });
         }
         return;
       }
 
-      const plan = btn.dataset.plan;
       btn.disabled = true;
       track("checkout_clicked", plan);
 
@@ -265,34 +346,178 @@
         const res = await fetch("/api/checkout", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            plan,
-            lang,
-            b2b_confirmed: true,
-            terms_accepted: true,
-          }),
+          body: JSON.stringify({ plan, lang, b2b_confirmed: true, terms_accepted: true }),
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok || !data.checkout_url) {
-          if (checkoutErr) {
-            checkoutErr.textContent = data.detail || data.error || "Checkout konnte nicht gestartet werden.";
-            checkoutErr.classList.remove("hidden");
-          }
+          const msg = extractErrMsg(data, isEn ? "Could not start checkout." : "Checkout konnte nicht gestartet werden.");
+          if (inlineErr) { inlineErr.textContent = msg; inlineErr.classList.remove("hidden"); }
+          if (checkoutErr) { checkoutErr.textContent = msg; checkoutErr.classList.remove("hidden"); }
           btn.disabled = false;
           return;
         }
         window.location.href = data.checkout_url;
       } catch (_err) {
-        if (checkoutErr) {
-          checkoutErr.textContent = "Netzwerkfehler beim Starten von Stripe Checkout.";
-          checkoutErr.classList.remove("hidden");
-        }
+        const msg = isEn ? "Network error starting Stripe Checkout." : "Netzwerkfehler beim Starten von Stripe Checkout.";
+        if (inlineErr) { inlineErr.textContent = msg; inlineErr.classList.remove("hidden"); }
         btn.disabled = false;
       }
     });
   });
 
-  // ---------- Workspace Actions ----------
+  // ---------- Workspace Actions (fixes C2, C3, M7!) ----------
+  const magicForm = document.getElementById("magic-link-form");
+  if (magicForm) {
+    magicForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const status = document.getElementById("magic-link-status");
+      const email = (document.getElementById("magic-email").value || "").trim();
+      status.textContent = "Sende Einmal-Link...";
+      const res = await fetch("/api/workspace/magic-link", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, lang }),
+      });
+      const data = await res.json().catch(() => ({}));
+      status.textContent = data.message || extractErrMsg(data, "Anfrage verarbeitet.");
+    });
+  }
+
+  const portalBtn = document.getElementById("btn-billing-portal");
+  if (portalBtn) {
+    portalBtn.addEventListener("click", async () => {
+      const errEl = document.getElementById("portal-error");
+      if (errEl) errEl.classList.add("hidden");
+      portalBtn.disabled = true;
+      try {
+        const res = await fetch("/api/workspace/billing-portal", { method: "POST" });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.portal_url) {
+          window.location.href = data.portal_url;
+        } else {
+          if (errEl) {
+            errEl.textContent = extractErrMsg(data, "Kundenportal konnte nicht geöffnet werden.");
+            errEl.classList.remove("hidden");
+          }
+          portalBtn.disabled = false;
+        }
+      } catch (_err) {
+        portalBtn.disabled = false;
+      }
+    });
+  }
+
+  const logoutBtn = document.getElementById("btn-ws-logout");
+  if (logoutBtn) {
+    logoutBtn.addEventListener("click", async () => {
+      await fetch("/api/workspace/logout", { method: "POST" });
+      window.location.reload();
+    });
+  }
+
+  function bindReviewSelect(sel) {
+    sel.addEventListener("change", async () => {
+      const id = sel.dataset.reviewId;
+      await fetch(`/api/workspace/reviews/${encodeURIComponent(id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: sel.value, reviewer_note: "" }),
+      });
+    });
+  }
+  document.querySelectorAll(".review-status-select").forEach(bindReviewSelect);
+
+  function prependReviewRow(item) {
+    const tbody = document.getElementById("review-log-tbody");
+    if (!tbody) return;
+    const emptyRow = tbody.querySelector(".empty-row");
+    if (emptyRow) emptyRow.remove();
+    const tr = document.createElement("tr");
+    tr.innerHTML = `
+      <td><strong>${escHtml(item.label)}</strong></td>
+      <td>${escHtml(item.source || "batch")}</td>
+      <td>${item.counts.high_risk}</td>
+      <td>${item.counts.evidence_needed}</td>
+      <td>${item.counts.low_risk}</td>
+      <td>
+        <select class="review-status-select" data-review-id="${escHtml(item.review_id)}">
+          <option value="open" selected>Offen</option>
+          <option value="legal_review">Rechtsprüfung</option>
+          <option value="revised">Überarbeitet</option>
+          <option value="approved">Freigegeben</option>
+        </select>
+      </td>
+      <td>${escHtml(item.updated_at || "gerade eben")}</td>
+    `;
+    tbody.prepend(tr);
+    const sel = tr.querySelector(".review-status-select");
+    if (sel) bindReviewSelect(sel);
+  }
+
+  const wsSingleForm = document.getElementById("ws-single-form");
+  if (wsSingleForm) {
+    wsSingleForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const out = document.getElementById("ws-single-output");
+      const btn = document.getElementById("ws-single-submit");
+      const mode = document.getElementById("ws-single-mode").value;
+      const folderId = document.getElementById("ws-single-folder").value;
+      const label = (document.getElementById("ws-single-label").value || "").trim();
+      const raw = (document.getElementById("ws-single-input").value || "").trim();
+
+      const payload = { mode, lang: "de", client_folder_id: folderId, item_label: label };
+      if (mode === "url") payload.url = raw;
+      else payload.text = raw;
+
+      btn.disabled = true;
+      out.innerHTML = "<p>Prüfung über EU-TEE (reax-1.5) läuft...</p>";
+      try {
+        const res = await fetch("/api/scan", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          out.innerHTML = `<div class="alert-box alert-error">${escHtml(extractErrMsg(data, "Prüfung fehlgeschlagen."))}</div>`;
+          return;
+        }
+        const cards = (data.findings || []).map((f) => renderFindingCardHtml(f, false)).join("");
+        out.innerHTML = `
+          <div class="batch-item-card">
+            <div class="result-header">
+              <div>
+                <span class="traffic-badge badge-${escHtml(data.overall.level)}">${escHtml(data.overall.label)}</span>
+                <p class="coverage-note">${data.coverage.checked} von ${data.coverage.total} Sätzen geprüft · im Protokoll gespeichert</p>
+              </div>
+              <div class="export-actions">
+                <button type="button" class="btn btn-sm btn-secondary ws-dl-csv">CSV laden</button>
+                <button type="button" class="btn btn-sm btn-secondary ws-cp-md">Markdown kopieren</button>
+              </div>
+            </div>
+            <div class="findings-list">${cards}</div>
+          </div>
+        `;
+        out.querySelector(".ws-dl-csv").addEventListener("click", () => triggerCsvDownload(data.exports.csv, "claimcheck-single-report.csv"));
+        out.querySelector(".ws-cp-md").addEventListener("click", () => navigator.clipboard.writeText(data.exports.markdown).catch(() => {}));
+        if (data.workspace_usage) {
+          const qEl = document.getElementById("ws-quota-counter");
+          if (qEl) qEl.textContent = `${data.workspace_usage.used} / ${data.workspace_usage.quota}`;
+        }
+        if (data.review_log_id) {
+          prependReviewRow({
+            label: label || (mode === "url" ? (data.source.title || "URL-Prüfung") : "Einzeltext-Prüfung"),
+            source: mode,
+            counts: data.counts,
+            review_id: data.review_log_id,
+          });
+        }
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  }
+
   const addClientForm = document.getElementById("add-client-form");
   if (addClientForm) {
     addClientForm.addEventListener("submit", async (e) => {
@@ -310,17 +535,7 @@
     });
   }
 
-  document.querySelectorAll(".review-status-select").forEach((sel) => {
-    sel.addEventListener("change", async () => {
-      const id = sel.dataset.reviewId;
-      await fetch(`/api/workspace/reviews/${encodeURIComponent(id)}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ status: sel.value, reviewer_note: "" }),
-      });
-    });
-  });
-
+  // Batch scan: renders ALL findings inline WITHOUT reload (fixes C2!)
   const batchForm = document.getElementById("batch-scan-form");
   if (batchForm) {
     batchForm.addEventListener("submit", async (e) => {
@@ -328,28 +543,78 @@
       const raw = (document.getElementById("batch-input").value || "").trim();
       const folderId = document.getElementById("ws-client-select").value || "";
       const out = document.getElementById("batch-output");
-      const lines = raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(0, 10);
-      const items = lines.map((line, i) => {
+      const btn = document.getElementById("batch-submit");
+      const allLines = raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+      if (allLines.length > 10) {
+        out.innerHTML = `<div class="alert-box alert-error">Maximal 10 Artikel pro Batch-Lauf (aktuell ${allLines.length} Zeilen). Bitte aufteilen.</div>`;
+        return;
+      }
+      const items = allLines.map((line, i) => {
         const parts = line.split("|");
         if (parts.length >= 2) return { label: parts[0].trim(), text: parts.slice(1).join("|").trim() };
         return { label: `Artikel #${i + 1}`, text: line };
       }).filter((it) => it.text.length >= 12);
 
       if (!items.length) {
-        out.textContent = "Bitte mindestens eine Zeile mit >= 12 Zeichen Text eingeben.";
+        out.innerHTML = `<div class="alert-box alert-error">Bitte mindestens eine Zeile mit mindestens 12 Zeichen Text eingeben.</div>`;
         return;
       }
-      out.textContent = "Batch-Prüfung über EU-TEE (reax-1.5) läuft...";
-      const res = await fetch("/api/workspace/batch-scan", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ client_folder_id: folderId, lang: "de", items }),
-      });
-      if (res.ok) {
-        window.location.reload();
-      } else {
-        const err = await res.json().catch(() => ({}));
-        out.textContent = err.detail || "Batch-Prüfung fehlgeschlagen.";
+
+      btn.disabled = true;
+      out.innerHTML = "<p>Batch-Prüfung über EU-TEE (reax-1.5) läuft...</p>";
+      try {
+        const res = await fetch("/api/workspace/batch-scan", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ client_folder_id: folderId, lang: "de", items }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          out.innerHTML = `<div class="alert-box alert-error">${escHtml(extractErrMsg(data, "Batch-Prüfung fehlgeschlagen."))}</div>`;
+          return;
+        }
+        if (data.workspace_usage) {
+          const qEl = document.getElementById("ws-quota-counter");
+          if (qEl) qEl.textContent = `${data.workspace_usage.used} / ${data.workspace_usage.quota}`;
+        }
+
+        out.innerHTML = "";
+        (data.items || []).forEach((it) => {
+          const card = document.createElement("div");
+          card.className = "batch-item-card";
+          if (!it.ok) {
+            card.innerHTML = `<strong>${escHtml(it.label)}</strong><div class="alert-box alert-error">${escHtml(it.error || "Fehler")}</div>`;
+            out.appendChild(card);
+            return;
+          }
+          const findingsHtml = (it.findings || []).map((f) => renderFindingCardHtml(f, false)).join("");
+          card.innerHTML = `
+            <div class="result-header">
+              <div>
+                <strong>${escHtml(it.label)}</strong> ·
+                <span class="traffic-badge badge-${escHtml(it.overall.level)}">${escHtml(it.overall.label)}</span>
+                <p class="coverage-note">${it.coverage.checked} von ${it.coverage.total} Sätzen geprüft · Hochrisiko: ${it.counts.high_risk}, Beleg fehlt: ${it.counts.evidence_needed}, Unkritisch: ${it.counts.low_risk}</p>
+              </div>
+              <div class="export-actions">
+                <button type="button" class="btn btn-sm btn-secondary b-csv">CSV laden</button>
+                <button type="button" class="btn btn-sm btn-secondary b-md">Markdown kopieren</button>
+              </div>
+            </div>
+            <div class="findings-list">${findingsHtml}</div>
+          `;
+          card.querySelector(".b-csv").addEventListener("click", () => triggerCsvDownload(it.exports.csv, `claimcheck-${it.label.replace(/[^a-zA-Z0-9_-]/g, "_")}.csv`));
+          card.querySelector(".b-md").addEventListener("click", () => navigator.clipboard.writeText(it.exports.markdown).catch(() => {}));
+          out.appendChild(card);
+          prependReviewRow({
+            label: it.label,
+            source: "batch",
+            counts: it.counts,
+            review_id: it.review_id,
+            updated_at: it.updated_at,
+          });
+        });
+      } finally {
+        btn.disabled = false;
       }
     });
   }

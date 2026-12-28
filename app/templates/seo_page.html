@@ -32,9 +32,9 @@
 
     <div class="legal-callout">
       {% if is_en %}
-        <strong>Important Legal Boundary:</strong> ClaimCheck EU is a technical preflight and review-workflow tool aligned to adopted <strong>EU Directive (EU) 2024/825 (EmpCo)</strong>, kept strictly distinct from the separate Green Claims legislative proposal (COM(2023) 166). It does not provide legal advice or compliance certification; human/legal sign-off is always required.
+        <strong>Important Legal Boundary:</strong> ClaimCheck EU is a technical preflight and review-workflow tool aligned to adopted <strong>EU Directive (EU) 2024/825 (EmpCo, applying since 27 September 2026)</strong>, kept strictly distinct from the separate Green Claims legislative proposal (COM(2023) 166). It does not provide legal advice or compliance certification; human/legal sign-off is always required.
       {% else %}
-        <strong>Wichtiger Hinweis zur Einordnung:</strong> ClaimCheck EU ist ein technisches Vorprüf- und Workflow-Werkzeug auf Basis der geltenden <strong>EU-EmpCo-Richtlinie (EU) 2024/825</strong> (getrennt vom separaten Green-Claims-Richtlinienvorschlag COM(2023) 166). Der Report stellt keine Rechtsberatung dar; die finale Freigabe erfolgt stets durch Mensch bzw. Rechtsberatung.
+        <strong>Wichtiger Hinweis zur Einordnung:</strong> ClaimCheck EU ist ein technisches Vorprüf- und Workflow-Werkzeug auf Basis der seit 27. September 2026 geltenden <strong>EU-EmpCo-Richtlinie (EU) 2024/825</strong> (getrennt vom separaten Green-Claims-Richtlinienvorschlag COM(2023) 166). Der Report stellt keine Rechtsberatung dar; die finale Freigabe erfolgt stets durch Mensch bzw. Rechtsberatung.
       {% endif %}
     </div>
   </div>
@@ -47,18 +47,18 @@
 <section id="comparison" class="section bg-subtle">
   <div class="container">
     <div class="section-head">
-      <span class="eyebrow">{{ 'Verified Comparison' if is_en else 'Verifizierter Vergleich' }}</span>
-      <h2>{{ 'How ClaimCheck EU compares to alternatives' if is_en else 'ClaimCheck EU im Marktvergleich' }}</h2>
+      <span class="eyebrow">{{ 'Factual Comparison (Nov 2026)' if is_en else 'Faktischer Vergleich (Stand 11/2026)' }}</span>
+      <h2>{{ 'How ClaimCheck EU compares to alternatives' if is_en else 'ClaimCheck EU im ehrlichen Vergleich' }}</h2>
     </div>
     <div class="table-wrap">
       <table class="compare-table">
         <thead>
           <tr>
-            <th>{{ 'Tool' if is_en else 'Anbieter' }}</th>
+            <th>{{ 'Option' if is_en else 'Option' }}</th>
             <th>{{ 'Pricing' if is_en else 'Preismodell' }}</th>
-            <th>{{ 'Self-Serve' if is_en else 'Sofort-Start' }}</th>
-            <th>{{ 'Agency & Workflow' if is_en else 'Agentur- & Workflow-Fokus' }}</th>
-            <th>{{ 'Privacy / Architecture' if is_en else 'Datenschutz / Architektur' }}</th>
+            <th>{{ 'Scope' if is_en else 'Prüfumfang' }}</th>
+            <th>{{ 'Workflow' if is_en else 'Prüf- & Freigabe-Workflow' }}</th>
+            <th>{{ 'Privacy / Processing' if is_en else 'Datenschutz / Verarbeitung' }}</th>
           </tr>
         </thead>
         <tbody>
@@ -66,8 +66,8 @@
           <tr class="{{ 'row-highlight' if row.highlight == '1' else '' }}">
             <td><strong>{{ row.name }}</strong></td>
             <td>{{ row.price }}</td>
-            <td>{{ row.self_serve }}</td>
-            <td>{{ row.agency }}</td>
+            <td>{{ row.scope }}</td>
+            <td>{{ row.workflow }}</td>
             <td>{{ row.privacy }}</td>
           </tr>
           {% endfor %}

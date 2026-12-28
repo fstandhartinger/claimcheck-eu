@@ -4,10 +4,10 @@
 <section class="hero">
   <div class="container">
     <div class="hero-copy">
-      <span class="eyebrow">EU-Richtlinie (EU) 2024/825 (EmpCo) · EU-TEE (reax-1.5) · Zero-Retention</span>
-      <h1>EU-EmpCo Greenwashing-Check in 10 Sekunden — vor Abmahnung &amp; Shop-Livegang.</h1>
+      <span class="eyebrow">EU-EmpCo-Richtlinie (2024/825) · Gilt seit 27. September 2026</span>
+      <h1>Darf Ihr Shop noch „klimaneutral“ oder „nachhaltig“ schreiben?</h1>
       <p class="hero-lead">
-        Prüfen Sie Produkttexte, Shop-URLs und Werbeaussagen sofort auf riskante Umwelt- &amp; „Klimaneutral“-Claims nach geltender EU-EmpCo-Richtlinie 2024/825. Kostenlos ohne Login testen — Self-Serve ab <strong>29 €/Mo netto</strong>.
+        Produkttext oder Shop-URL einfügen und in Sekunden prüfen: ClaimCheck EU bewertet jeden Satz gegen die geltende EU-EmpCo-Richtlinie 2024/825 — direkt ohne Anmeldung testen, danach ab <strong>29 €/Mo netto</strong>.
       </p>
     </div>
 
@@ -20,15 +20,15 @@
     <div class="clarity-grid">
       <div class="clarity-card">
         <h3>Saubere Rechtsabgrenzung</h3>
-        <p>Prüft gezielt gegen die geltende <strong>EU-EmpCo-Richtlinie (EU) 2024/825</strong> (anzuwenden seit 27. September 2026, UGP-Änderung) — klar getrennt vom separaten Green-Claims-Richtlinienvorschlag (COM(2023) 166).</p>
+        <p>Prüft gezielt gegen die seit 27. September 2026 geltende <strong>EU-EmpCo-Richtlinie (EU) 2024/825</strong> (UGP-Änderung) — klar getrennt vom separaten Green-Claims-Richtlinienvorschlag (COM(2023) 166).</p>
       </div>
       <div class="clarity-card">
-        <h3>Vorprüf-Workflow, keine Rechtsberatung</h3>
-        <p>Liefert kalibrierte Risiko-Wahrscheinlichkeiten, konkrete EmpCo-Kriterien und fehlende Beleg-Typen als strukturierte Prüfliste. Die finale rechtliche Bewertung und Freigabe bleibt immer bei Mensch bzw. Kanzlei.</p>
+        <h3>Vorprüf-Werkzeug, keine Rechtsberatung</h3>
+        <p>Prüft jeden Satz ohne starre Schlagwort-Blindflecken und liefert Risiko-Wahrscheinlichkeiten, EmpCo-Kriterien und konkrete Prüfschritte. Die finale Freigabe bleibt immer bei Mensch bzw. Kanzlei.</p>
       </div>
       <div class="clarity-card">
         <h3>EU-TEE &amp; Zero-Retention</h3>
-        <p>Verarbeitung über das EU-TEE-Entscheidungsmodell <code>reax-1.5</code> (Decision Models). Eingereichte Produkttexte und Shop-Seiten werden im Sofort-Check nicht gespeichert und nicht für Training verwendet.</p>
+        <p>Verarbeitung über das EU-TEE-Entscheidungsmodell <code>reax-1.5</code> (Decision Models). Eingereichte Produkttexte und Shop-Seiten werden nicht gespeichert und nicht für Training verwendet.</p>
       </div>
     </div>
   </div>
@@ -41,20 +41,20 @@
 <section id="comparison" class="section bg-subtle">
   <div class="container">
     <div class="section-head">
-      <span class="eyebrow">Verifizierter Marktvergleich</span>
-      <h2>Self-Serve-Vorprüfung &amp; Agentur-Queue statt Demo-Wall</h2>
-      <p>Öffentlich belegte Preise und Positionierung im Vergleich (Primärquellen-Stand November 2026).</p>
+      <span class="eyebrow">Faktischer Vergleich (Stand 11/2026)</span>
+      <h2>Direkt starten — ehrlich verglichen mit Alternativen</h2>
+      <p>Öffentlich belegte Leistungen und Preise im Überblick, inklusive Stärken anderer Ansätze.</p>
     </div>
 
     <div class="table-wrap">
       <table class="compare-table">
         <thead>
           <tr>
-            <th>Anbieter</th>
+            <th>Option</th>
             <th>Preismodell</th>
-            <th>Sofort-Start</th>
-            <th>Agentur- &amp; Workflow-Fokus</th>
-            <th>Datenschutz / Architektur</th>
+            <th>Prüfumfang</th>
+            <th>Prüf- &amp; Freigabe-Workflow</th>
+            <th>Datenschutz / Verarbeitung</th>
           </tr>
         </thead>
         <tbody>
@@ -62,8 +62,8 @@
           <tr class="{{ 'row-highlight' if row.highlight == '1' else '' }}">
             <td><strong>{{ row.name }}</strong></td>
             <td>{{ row.price }}</td>
-            <td>{{ row.self_serve }}</td>
-            <td>{{ row.agency }}</td>
+            <td>{{ row.scope }}</td>
+            <td>{{ row.workflow }}</td>
             <td>{{ row.privacy }}</td>
           </tr>
           {% endfor %}
@@ -99,7 +99,7 @@
         </a>
         <a href="/de/empco-richtlinie-pruefen" class="guide-link">
           <strong>EU-EmpCo-Richtlinie 2024/825</strong>
-          <span>Welche Aussagen 2026 abmahngefährdet sind →</span>
+          <span>Welche Aussagen jetzt abmahngefährdet sind →</span>
         </a>
         <a href="/de/klimaneutral-werbung-pruefen" class="guide-link">
           <strong>„Klimaneutral“ &amp; Eigen-Siegel</strong>
@@ -118,7 +118,7 @@
   <div class="container narrow">
     <div class="section-head">
       <span class="eyebrow">Häufige Fragen</span>
-      <h2>Fragen zu EU-EmpCo, Datenschutz &amp; Preisen</h2>
+      <h2>Fragen zu EU-EmpCo, Datenschutz &amp; Kündigung</h2>
     </div>
     <div class="faq-list">
       {% for faq in faqs %}

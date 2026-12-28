@@ -2,10 +2,10 @@
 <section id="scanner" class="scanner-card" aria-label="{{ 'EU-EmpCo Instant Scanner' if is_en else 'EU-EmpCo Sofort-Scanner' }}">
   <div class="scanner-top">
     <div class="tab-bar" role="tablist" aria-label="{{ 'Input Mode' if is_en else 'Eingabemodus' }}">
-      <button type="button" role="tab" class="tab-btn {{ 'active' if default_tab == 'text' else '' }}" data-tab="text" aria-selected="{{ 'true' if default_tab == 'text' else 'false' }}">
+      <button type="button" role="tab" id="tab-btn-text" aria-controls="panel-text" class="tab-btn {{ 'active' if default_tab == 'text' else '' }}" data-tab="text" aria-selected="{{ 'true' if default_tab == 'text' else 'false' }}">
         {{ 'Product / Ad Copy' if is_en else 'Produkt- / Werbetext' }}
       </button>
-      <button type="button" role="tab" class="tab-btn {{ 'active' if default_tab == 'url' else '' }}" data-tab="url" aria-selected="{{ 'true' if default_tab == 'url' else 'false' }}">
+      <button type="button" role="tab" id="tab-btn-url" aria-controls="panel-url" class="tab-btn {{ 'active' if default_tab == 'url' else '' }}" data-tab="url" aria-selected="{{ 'true' if default_tab == 'url' else 'false' }}">
         {{ 'Scan Shop URL' if is_en else 'Shop-URL scannen' }}
       </button>
     </div>
@@ -18,9 +18,9 @@
       {% else %}
         <span class="pill pill-neutral" id="free-meter-text">
           {% if is_en %}
-            Free (0 login): <strong>{{ free_remaining.text }}</strong> text · <strong>{{ free_remaining.url }}</strong> URL left
+            Free (no login): <strong>{{ free_remaining.text }}</strong> texts &amp; <strong>{{ free_remaining.url }}</strong> URL left
           {% else %}
-            Kostenlos (0 Login): <strong>{{ free_remaining.text }}</strong> Texte · <strong>{{ free_remaining.url }}</strong> URL frei
+            Kostenlos: <strong>{{ free_remaining.text }}</strong> Texte &amp; <strong>{{ free_remaining.url }}</strong> URL frei
           {% endif %}
         </span>
       {% endif %}
@@ -28,7 +28,7 @@
   </div>
 
   <form id="scan-form" data-default-tab="{{ default_tab }}" data-default-example="{{ default_example }}" novalidate>
-    <div class="tab-panel {{ 'active' if default_tab == 'text' else '' }}" data-panel="text">
+    <div id="panel-text" role="tabpanel" aria-labelledby="tab-btn-text" class="tab-panel {{ 'active' if default_tab == 'text' else '' }}" data-panel="text">
       <div class="example-row">
         <span class="example-label">{{ '1-click example:' if is_en else '1-Klick-Beispiel:' }}</span>
         {% if is_en %}
@@ -45,13 +45,13 @@
       <textarea
         id="copy-input"
         name="text"
-        rows="5"
+        rows="4"
         maxlength="12000"
         placeholder="{{ 'Paste product description, landing page copy, or ad text (DE or EN)...' if is_en else 'Produktbeschreibung, Shop-Text oder Werbeanzeige hier einfügen (DE oder EN)...' }}"
       >{{ examples[default_example].text if default_tab == 'text' and default_example in examples else '' }}</textarea>
     </div>
 
-    <div class="tab-panel {{ 'active' if default_tab == 'url' else '' }}" data-panel="url">
+    <div id="panel-url" role="tabpanel" aria-labelledby="tab-btn-url" class="tab-panel {{ 'active' if default_tab == 'url' else '' }}" data-panel="url">
       <label for="url-input" class="field-label">{{ 'Public product or category URL (https://...)' if is_en else 'Öffentliche Produkt-, Kategorie- oder Shop-URL (https://...)' }}</label>
       <input
         id="url-input"
@@ -72,7 +72,7 @@
 
     <div class="scanner-actions">
       <button type="submit" id="scan-submit" class="btn btn-primary btn-lg">
-        <span class="btn-label">{{ 'Run Free EU-EmpCo Check' if is_en else 'Jetzt kostenlos auf EU-EmpCo prüfen' }}</span>
+        <span class="btn-label">{{ 'Run Free EU-EmpCo Check' if is_en else 'Jetzt kostenlos prüfen' }}</span>
         <span class="btn-spinner" aria-hidden="true"></span>
       </button>
       <div class="trust-inline">
@@ -89,13 +89,17 @@
       <div>
         <span id="overall-badge" class="traffic-badge"></span>
         <h3 id="overall-title"></h3>
+        <p id="coverage-note" class="coverage-note"></p>
       </div>
-      <div class="export-actions">
+      <div class="export-actions no-print">
         <button type="button" id="btn-export-csv" class="btn btn-sm btn-secondary">
-          {{ 'Download CSV Checklist' if is_en else 'CSV-Prüfliste laden' }}
+          {{ 'Download CSV' if is_en else 'CSV-Prüfliste' }}
         </button>
         <button type="button" id="btn-copy-md" class="btn btn-sm btn-secondary">
-          {{ 'Copy Markdown Protocol' if is_en else 'Markdown-Protokoll kopieren' }}
+          {{ 'Copy Markdown' if is_en else 'Markdown kopieren' }}
+        </button>
+        <button type="button" id="btn-print-report" class="btn btn-sm btn-secondary">
+          {{ 'Print / PDF' if is_en else 'Drucken / PDF' }}
         </button>
       </div>
     </div>
@@ -128,10 +132,10 @@
 
     <div class="result-legal-note" id="result-legal-note"></div>
 
-    <div class="result-upgrade-banner">
+    <div class="result-upgrade-banner no-print">
       <div>
-        <strong>{{ 'Need to preflight a whole shop or multiple client catalogues?' if is_en else 'Ganzen Online-Shop oder mehrere Kunden-Kataloge vorprüfen?' }}</strong>
-        <p>{{ 'Unlock 500 checks/mo (€29 net) or Multi-Client Agency Workspaces + 2,500 checks/mo (€79 net) in 1 click.' if is_en else 'Ab 29 €/Mo netto (500 Prüfungen) oder 79 €/Mo netto im Agentur-Plan mit Multi-Client-Workspaces & Freigabe-Protokoll.' }}</p>
+        <strong>{{ 'Need to preflight a whole shop or multiple client catalogues?' if is_en else 'Ganzen Online-Shop oder mehrere Kunden-Shops laufend prüfen?' }}</strong>
+        <p>{{ 'Unlock 500 checks/mo + review status log (€29 net) or Multi-Client Agency Workspaces + 2,500 checks/mo & batch queue (€79 net).' if is_en else 'Ab 29 €/Mo netto (500 Prüfungen + Freigabe-Protokoll) oder 79 €/Mo netto im Agentur-Plan mit Multi-Client-Workspaces & Serien-Batch.' }}</p>
       </div>
       <a href="#pricing" class="btn btn-primary">{{ 'See Plans & Checkout' if is_en else 'Zu den Plänen' }}</a>
     </div>

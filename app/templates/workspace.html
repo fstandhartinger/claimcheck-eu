@@ -5,20 +5,46 @@
   <div class="container">
     <div class="section-head left">
       <span class="eyebrow">Shop- &amp; Agentur-Workspace</span>
-      <h1>Multi-Client EmpCo-Prüfqueue &amp; Freigabe-Protokoll</h1>
+      <h1>EmpCo-Prüfworkspace &amp; Freigabe-Protokoll</h1>
     </div>
 
     {% if not workspace %}
-      <div class="workspace-locked-card">
-        <h2>Aktives Shop- oder Agentur-Abo erforderlich</h2>
-        <p>
-          Im Workspace verwalten Sie getrennte Kunden-Ordner (Multi-Client), prüfen mehrere Produkttexte als Serie im Batch,
-          pflegen den Freigabe-Status (Offen → Rechtsprüfung → Freigegeben) und exportieren das vollständige Prüfprotokoll als CSV.
-          Nach dem Stripe Checkout werden Sie automatisch hierher weitergeleitet.
-        </p>
-        <div class="locked-actions">
-          <a href="/#pricing" class="btn btn-primary">Shop-Plan (29 €/Mo) oder Agentur-Plan (79 €/Mo) wählen</a>
-          <a href="/#scanner" class="btn btn-secondary">Erst kostenlos testen</a>
+      {% if link_expired %}
+      <div class="alert-box alert-error" style="margin-bottom: 1rem;">
+        Der Anmeldelink ist abgelaufen oder wurde bereits verwendet. Bitte fordern Sie unten einen neuen Einmal-Link an.
+      </div>
+      {% endif %}
+      {% if login_hint %}
+      <div class="alert-box alert-upgrade" style="margin-bottom: 1rem;">
+        Dieser Checkout-Link wurde bereits aktiviert. Melden Sie sich unten per Einmal-Link an Ihre Abo-E-Mail-Adresse erneut an.
+      </div>
+      {% endif %}
+
+      <div class="ws-grid">
+        <div class="workspace-locked-card">
+          <h2>Bestehendes Abo? Per E-Mail-Link anmelden</h2>
+          <p>
+            Geben Sie die E-Mail-Adresse aus Ihrem Stripe-Checkout ein. Wir senden Ihnen einen 15 Minuten gültigen Einmal-Anmeldelink
+            für Ihren aktiven Shop- oder Agentur-Workspace (geräteübergreifend nutzbar).
+          </p>
+          <form id="magic-link-form" class="inline-form">
+            <label class="field-label" for="magic-email">E-Mail-Adresse Ihres Abos</label>
+            <input id="magic-email" type="email" name="email" placeholder="name@unternehmen.de" required autocomplete="email">
+            <button type="submit" class="btn btn-primary">Einmal-Anmeldelink senden</button>
+          </form>
+          <div id="magic-link-status" class="field-hint" style="margin-top: 0.65rem;"></div>
+        </div>
+
+        <div class="workspace-locked-card">
+          <h2>Noch kein Shop- oder Agentur-Abo?</h2>
+          <p>
+            Im Shop-Plan (29 €/Mo netto) prüfen Sie bis zu 500 Texte/URLs pro Monat inkl. Freigabe-Protokoll.
+            Im Agentur-Plan (79 €/Mo netto) verwalten Sie getrennte Kunden-Ordner und prüfen Produktlisten im Serien-Batch.
+          </p>
+          <div class="locked-actions">
+            <a href="/#pricing" class="btn btn-primary">Pläne &amp; Preise ansehen</a>
+            <a href="/#scanner" class="btn btn-secondary">Erst kostenlos prüfen</a>
+          </div>
         </div>
       </div>
     {% else %}
@@ -30,46 +56,95 @@
 
       <div class="ws-summary-bar">
         <div><strong>Plan:</strong> {{ workspace.plan | upper }}</div>
-        <div><strong>Kontingent ({{ workspace.quota_month }}):</strong> {{ workspace.used_this_month }} / {{ workspace.monthly_quota }}</div>
-        <div><a href="/api/workspace/export.csv" class="btn btn-sm btn-secondary">Prüfprotokoll als CSV laden</a></div>
+        <div><strong>Kontingent ({{ workspace.quota_month }}):</strong> <span id="ws-quota-counter">{{ workspace.used_this_month }} / {{ workspace.monthly_quota }}</span></div>
+        <div class="export-actions">
+          <a href="/api/workspace/export.csv" class="btn btn-sm btn-secondary">Protokoll-CSV laden</a>
+          <button type="button" id="btn-billing-portal" class="btn btn-sm btn-secondary">Abo verwalten / kündigen</button>
+          <button type="button" id="btn-ws-logout" class="btn btn-sm btn-secondary">Abmelden</button>
+        </div>
+      </div>
+      <div id="portal-error" class="alert-box alert-error hidden"></div>
+
+      <div class="ws-card" style="margin-bottom: 1.25rem;">
+        <h3>Einzelprüfung (Text oder Shop-URL) — direkt ins Freigabe-Protokoll</h3>
+        <form id="ws-single-form" class="inline-form">
+          <div class="ws-form-row">
+            <div>
+              <label class="field-label" for="ws-single-folder">Ordner</label>
+              <select id="ws-single-folder" name="client_folder_id">
+                {% for c in clients %}
+                <option value="{{ c.id }}">{{ c.client_name }}</option>
+                {% endfor %}
+              </select>
+            </div>
+            <div>
+              <label class="field-label" for="ws-single-label">Bezeichnung / SKU (optional)</label>
+              <input id="ws-single-label" type="text" name="item_label" placeholder="z. B. Produktseite Sneaker X">
+            </div>
+            <div>
+              <label class="field-label" for="ws-single-mode">Modus</label>
+              <select id="ws-single-mode" name="mode">
+                <option value="text">Produkt- / Werbetext</option>
+                <option value="url">Öffentliche Shop-URL</option>
+              </select>
+            </div>
+          </div>
+          <textarea id="ws-single-input" rows="3" placeholder="Produkttext oder https://-URL eingeben..."></textarea>
+          <button type="submit" id="ws-single-submit" class="btn btn-primary">Prüfen &amp; im Protokoll erfassen</button>
+        </form>
+        <div id="ws-single-output" class="batch-output"></div>
       </div>
 
       <div class="ws-grid">
         <div class="ws-card">
-          <h3>Kunden-Workspaces</h3>
+          <h3>Kunden-Ordner {% if workspace.plan != 'agency' %}<span class="pill pill-neutral">Agentur-Plan</span>{% endif %}</h3>
           <ul class="client-list" id="client-list">
             {% for c in clients %}
             <li><strong>{{ c.client_name }}</strong> {% if c.domain_hint %}<span>({{ c.domain_hint }})</span>{% endif %}</li>
             {% endfor %}
           </ul>
+          {% if workspace.plan == 'agency' %}
           <form id="add-client-form" class="inline-form">
             <input type="text" name="client_name" placeholder="Neuer Kunden-Shop (z. B. AlpenOutdoor GmbH)" required minlength="2">
             <input type="text" name="domain_hint" placeholder="Domain (optional)">
             <button type="submit" class="btn btn-sm btn-primary">Ordner anlegen</button>
           </form>
+          {% else %}
+          <p class="field-hint" style="margin-top: 0.75rem;">
+            Im Shop-Plan ist 1 Shop-Ordner enthalten. Für mehrere Kunden-Workspaces wechseln Sie über „Abo verwalten“ auf den Agentur-Plan (79 €/Mo netto).
+          </p>
+          {% endif %}
         </div>
 
         <div class="ws-card">
-          <h3>Serien-Batch-Prüfung (CMS / Produktliste)</h3>
-          <form id="batch-scan-form">
+          <h3>Serien-Batch-Prüfung {% if workspace.plan != 'agency' %}<span class="pill pill-neutral">Agentur-Plan</span>{% endif %}</h3>
+          {% if workspace.plan == 'agency' %}
+          <form id="batch-scan-form" class="inline-form">
             <label class="field-label" for="ws-client-select">Kunden-Ordner</label>
             <select id="ws-client-select" name="client_folder_id">
               {% for c in clients %}
               <option value="{{ c.id }}">{{ c.client_name }}</option>
               {% endfor %}
             </select>
-            <label class="field-label" for="batch-input">Ein Produkttext pro Zeile (Format: <code>SKU / Titel | Produkttext</code>)</label>
+            <label class="field-label" for="batch-input">Bis zu 10 Produkttexte pro Lauf (eine Zeile pro Artikel: <code>SKU | Produkttext</code>)</label>
             <textarea id="batch-input" rows="5" placeholder="SKU-101 Sneaker | 100 % klimaneutral dank Waldschutz-Kompensation.&#10;SKU-102 Karton | Versandkarton aus 85 % FSC-Mix Altpapier."></textarea>
-            <button type="submit" class="btn btn-primary">Batch gegen EU-EmpCo prüfen</button>
+            <button type="submit" id="batch-submit" class="btn btn-primary">Batch gegen EU-EmpCo prüfen</button>
           </form>
+          <p class="field-hint">Zero-Retention: Einzelfunde &amp; Zitate werden direkt unten angezeigt und können sofort als CSV/Markdown gesichert werden; im Protokoll werden nur Bezeichnung, Zähler und Freigabe-Status gespeichert.</p>
           <div id="batch-output" class="batch-output"></div>
+          {% else %}
+          <p class="field-hint">
+            Die Serien-Batch-Prüfung für mehrere Artikel in einem Durchlauf ist im <strong>Agentur-Plan (79 €/Mo netto)</strong> enthalten.
+            Nutzen Sie oben die Einzelprüfung (Text oder URL) mit voller Protokollierung.
+          </p>
+          {% endif %}
         </div>
       </div>
 
       <div class="ws-card" style="margin-top: 1.5rem;">
         <h3>Prüf- &amp; Freigabe-Protokoll (Zero-Retention: nur Metadaten &amp; Zähler gespeichert)</h3>
         <div class="table-wrap">
-          <table class="compare-table">
+          <table class="compare-table" id="review-log-table">
             <thead>
               <tr>
                 <th>Bezeichnung</th>
@@ -81,7 +156,7 @@
                 <th>Aktualisiert (UTC)</th>
               </tr>
             </thead>
-            <tbody>
+            <tbody id="review-log-tbody">
               {% for r in reviews %}
               <tr>
                 <td><strong>{{ r.item_label }}</strong></td>
@@ -100,7 +175,7 @@
                 <td>{{ r.updated_at }}</td>
               </tr>
               {% else %}
-              <tr><td colspan="7">Noch keine Prüfungen protokolliert. Starten Sie oben eine Batch-Prüfung.</td></tr>
+              <tr class="empty-row"><td colspan="7">Noch keine Prüfungen protokolliert. Starten Sie oben eine Einzel- oder Batch-Prüfung.</td></tr>
               {% endfor %}
             </tbody>
           </table>

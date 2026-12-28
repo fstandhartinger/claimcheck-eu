@@ -62,73 +62,127 @@
         E-Mail: <a href="mailto:info@decisionmodels.io">info@decisionmodels.io</a>.
       </p>
 
-      <h2>2. Zero-Retention für Prüftexte &amp; Shop-URLs (EU-TEE Verarbeitung)</h2>
+      <h2>2. Hosting &amp; Server-Zugriffsprotokolle</h2>
+      <p>
+        Die Webanwendung und Datenbank werden auf Servern der <strong>Hetzner Online GmbH</strong> (Deutschland / EU) betrieben.
+        Beim Aufruf der Webseite verarbeiten Webserver/Proxy aus Gründen der IT-Sicherheit und Fehlerdiagnose technische Zugriffsprotokolle
+        (IP-Adresse, Zeitstempel, abgerufener Pfad, HTTP-Statuscode, User-Agent). Diese IP-haltigen Server-Logs werden spätestens nach
+        <strong>14 Tagen</strong> gelöscht, soweit keine konkrete Sicherheitsstörung eine längere Aufbewahrung erfordert (Art. 6 Abs. 1 lit. f DSGVO).
+      </p>
+
+      <h2>3. Zero-Retention für Prüftexte &amp; Shop-URLs (EU-TEE Verarbeitung)</h2>
       <p>
         Eingereichte Produkt- und Werbetexte sowie abgerufene öffentliche Shop-Seiten werden ausschließlich im Arbeitsspeicher
-        verarbeitet, um die EU-EmpCo-Vorprüfung über das EU-TEE-Entscheidungsmodell <code>reax-1.5</code> (Decision Models EU-Tier)
-        durchzuführen. Es erfolgt <strong>keine dauerhafte Speicherung</strong> der Prüftexte in Datenbanken oder Anwendungs-Logs
-        und <strong>kein KI-Training</strong> auf Kundeninhalten. Rechtsgrundlage ist Art. 6 Abs. 1 lit. b DSGVO (Vertragserfüllung / vorvertragliche Maßnahme).
+        verarbeitet, um die EU-EmpCo-Vorprüfung über das EU-TEE-Entscheidungsmodell <code>reax-1.5</code> (Decision Models EU-Tier,
+        attestierte vertrauliche EU-Rechenzentren) durchzuführen. Es erfolgt <strong>keine dauerhafte Speicherung</strong> der Prüftexte
+        in Datenbanken oder Anwendungs-Logs und <strong>kein KI-Training</strong> auf Kundeninhalten (Art. 6 Abs. 1 lit. b DSGVO).
       </p>
 
-      <h2>3. Missbrauchsschutz &amp; Rate-Limiting</h2>
+      <h2>4. Missbrauchsschutz &amp; Rate-Limiting</h2>
       <p>
-        Zur Begrenzung der kostenlosen Kontingente (1 URL / 3 Text-Checks pro 24 Stunden) wird im Arbeitsspeicher ein kryptografisch
-        gesalzener Kurz-Hash der Client-IP für maximal 24 Stunden vorgehalten; es werden keine Klartext-IPs dauerhaft in der Anwendungsdatenbank gespeichert (Art. 6 Abs. 1 lit. f DSGVO).
+        Zur Begrenzung der kostenlosen Kontingente (3 Text-Checks &amp; 1 URL-Scan pro 24 Stunden) wird im Arbeitsspeicher ein kryptografisch
+        gesalzener Kurz-Hash der Client-IP für maximal 24 Stunden vorgehalten (Art. 6 Abs. 1 lit. f DSGVO).
       </p>
 
-      <h2>4. Zahlungsabwicklung über Stripe</h2>
+      <h2>5. Bezahlte Workspaces, Stripe-Abrechnung &amp; Aufbewahrungsfristen</h2>
       <p>
-        Bei Abschluss eines Shop- oder Agentur-Abos erfolgt die Zahlungs- und Rechnungsabwicklung über Stripe Payments Europe, Ltd.
-        (Dublin, Irland). Zur Freischaltung des bezahlten Workspaces wird nach erfolgreicher Zahlung ein technisch notwendiges,
-        signiertes HttpOnly-Session-Cookie (<code>cc_ws</code>) gesetzt (Art. 6 Abs. 1 lit. b DSGVO).
+        Bei Abschluss eines Shop- oder Agentur-Abos erfolgt die Zahlungs- und Rechnungsabwicklung über <strong>Stripe Payments Europe, Ltd.</strong>
+        (Dublin, Irland) sowie ggf. Stripe, Inc. (USA; abgesichert durch EU-US Data Privacy Framework und EU-Standardvertragsklauseln).
+        Zur Bereitstellung des Workspaces speichern wir in unserer EU-Datenbank (Hetzner): Abo-E-Mail-Adresse, Stripe-Kunden- und Abo-ID,
+        gewählten Plan, monatlichen Verbrauchszähler, vom Kunden angelegte Ordnernamen, Artikel-Bezeichnungen, aggregierte Trefferzähler,
+        Freigabe-Status sowie den Nachweis der B2B-AGB/AVV-Zustimmung. Einmal-Anmeldelinks werden per <strong>Resend</strong> (E-Mail-Versand)
+        übermittelt und sind 15 Minuten gültig.
       </p>
-
-      <h2>5. Freiwillige, anonyme Funktionszähler</h2>
       <p>
-        Nur wenn Sie im Footer aktiv zustimmen, werden vollständig anonyme, aggregierte Nutzungsereignisse ohne Cookies, ohne IP-Adressen
-        und ohne Prüftexte gezählt (Art. 6 Abs. 1 lit. a DSGVO). Ihre Einwilligung können Sie jederzeit im Footer widerrufen.
+        <strong>Speicherfristen:</strong> Workspace-Metadaten werden nach Vertragsende innerhalb von 30 Tagen gelöscht;
+        Nachweise über Vertragsannahme/Einwilligungen bewahren wir bis zum Ablauf des dritten Kalenderjahres nach Vertragsende auf;
+        steuer- und handelsrechtliche Rechnungsdaten unterliegen der gesetzlichen Aufbewahrungspflicht von bis zu 10 Jahren (§ 147 AO, § 257 HGB).
+        Nach erfolgreicher Anmeldung wird ein technisch notwendiges, signiertes HttpOnly-Cookie (<code>cc_ws</code>, max. 30 Tage) gesetzt.
       </p>
 
-      <h2>6. Betroffenenrechte</h2>
+      <h2>6. Browser-Speicher (localStorage) &amp; freiwillige Funktionszähler</h2>
+      <p>
+        Im Browser-<code>localStorage</code> speichern wir ausschließlich Ihre opt-in Auswahl (<code>claimcheck_telemetry_optin</code>: <code>0</code> oder <code>1</code>).
+        Nur bei aktiver Zustimmung im Footer werden vollständig anonyme, aggregierte Nutzungsereignisse ohne Cookies, ohne IP-Adressen
+        und ohne Prüftexte gezählt (Art. 6 Abs. 1 lit. a DSGVO). Widerruf ist jederzeit im Footer möglich.
+      </p>
+
+      <h2>7. Eingesetzte Auftragsverarbeiter / Empfänger</h2>
+      <ul class="prose-list">
+        <li>Hetzner Online GmbH (EU-Hosting &amp; Datenbankbetrieb)</li>
+        <li>Decision Models / productivity-boost.com Betriebs UG (haftungsbeschränkt) &amp; Co. KG (EU-TEE Inferenz <code>reax-1.5</code>)</li>
+        <li>Stripe Payments Europe, Ltd. / Stripe, Inc. (Zahlungsabwicklung, Rechnungen &amp; Kundenportal)</li>
+        <li>Resend, Inc. (Versand von Einmal-Anmeldelinks bei Workspace-Login; EU-Standardvertragsklauseln)</li>
+      </ul>
+
+      <h2>8. Betroffenenrechte</h2>
       <p>
         Sie haben das Recht auf Auskunft (Art. 15 DSGVO), Berichtigung (Art. 16), Löschung (Art. 17), Einschränkung (Art. 18),
-        Datenübertragbarkeit (Art. 20), Widerspruch (Art. 21) sowie Beschwerde bei einer Datenschutzaufsichtsbehörde (z. B. BayLDA).
+        Datenübertragbarkeit (Art. 20), Widerspruch (Art. 21) sowie Beschwerde bei einer Datenschutzaufsichtsbehörde (z. B. BayLDA, Ansbach).
       </p>
 
     {% else %}
-      <span class="eyebrow">B2B-Bedingungen &amp; AVV-Hinweis</span>
-      <h1>AGB &amp; AVV-Hinweis (Version CC-B2B-1.0 / CC-AVV-1.0)</h1>
+      <span class="eyebrow">B2B-Bedingungen &amp; AVV (Art. 28 DSGVO)</span>
+      <h1>AGB &amp; Auftragsverarbeitung (Version CC-B2B-1.1 / CC-AVV-1.1)</h1>
       <p><strong>Stand:</strong> 28. Dezember 2026</p>
 
-      <h2>1. Geltungsbereich (B2B)</h2>
+      <h2>1. Geltungsbereich &amp; Vertragsschluss (B2B)</h2>
       <p>
-        Die kostenpflichtigen Pläne (Shop-Plan 29 €/Monat netto, Agentur-Plan 79 €/Monat netto) von ClaimCheck EU richten sich
-        ausschließlich an Unternehmer im Sinne des § 14 BGB, juristische Personen des öffentlichen Rechts oder öffentlich-rechtliche Sondervermögen.
+        Die kostenpflichtigen Abonnements von ClaimCheck EU (Shop-Plan 29 €/Monat netto, Agentur-Plan 79 €/Monat netto) der
+        productivity-boost.com Betriebs UG (haftungsbeschränkt) &amp; Co. KG (nachfolgend „Anbieter“) richten sich ausschließlich an
+        Unternehmer im Sinne des § 14 BGB, juristische Personen des öffentlichen Rechts oder öffentlich-rechtliche Sondervermögen.
+        Der Vertrag kommt durch Abschluss des Bestellvorgangs über Stripe Checkout (Bestätigung der B2B-Eigenschaft, dieser AGB/AVV
+        und Klick auf „Kostenpflichtig abonnieren“) zustande.
       </p>
 
       <h2>2. Leistungsumfang — Vorprüf-Werkzeug, keine Rechtsberatung</h2>
       <p>
         ClaimCheck EU stellt ein softwaregestütztes Vorprüf- und Workflow-Werkzeug zur Identifikation potenziell kritischer
         Umweltaussagen anhand der Richtlinie (EU) 2024/825 (EmpCo) bereit. Die Ausgabe dient der Arbeitsvorbereitung für Marketing,
-        E-Commerce und Rechtsabteilungen. <strong>ClaimCheck EU erbringt ausdrücklich keine Rechtsberatung</strong> und übernimmt keine
-        Gewähr für die rechtliche Zulässigkeit einzelner Werbeaussagen im Einzelfall. Es finden keine automatisierten rechtlichen
-        Einzelfallentscheidungen statt; die finale Freigabe liegt stets beim Kunden bzw. dessen Rechtsberatung.
+        E-Commerce und Rechtsabteilungen. <strong>ClaimCheck EU erbringt ausdrücklich keine Rechtsberatung</strong> im Sinne des RDG
+        und übernimmt keine Gewähr für die rechtliche Zulässigkeit einzelner Werbeaussagen im Einzelfall. Es finden keine automatisierten
+        rechtlichen Einzelfallentscheidungen statt; die finale Freigabe liegt stets beim Kunden bzw. dessen Rechtsberatung.
       </p>
 
-      <h2>3. Preise, Abrechnung &amp; Kündigung</h2>
+      <h2>3. Preise, Laufzeit &amp; Kündigung</h2>
       <p>
         Alle Preise verstehen sich netto zzgl. gesetzlicher Umsatzsteuer (bzw. EU-Reverse-Charge bei gültiger USt-IdNr.).
-        Die Abrechnung erfolgt monatlich im Voraus über Stripe Checkout. Das Abonnement ist jederzeit zum Ende des laufenden
-        Abrechnungsmonats kündbar.
+        Die Abrechnung erfolgt monatlich im Voraus über Stripe. Das Abonnement läuft auf unbestimmte Zeit ohne Mindestlaufzeit
+        und kann vom Kunden jederzeit zum Ende des laufenden Abrechnungsmonats mit einem Klick über den Button
+        <strong>„Abo verwalten / kündigen“</strong> (Stripe-Kundenportal) im Workspace oder formlos per E-Mail an
+        <a href="mailto:info@decisionmodels.io">info@decisionmodels.io</a> gekündigt werden.
       </p>
 
-      <h2>4. Auftragsverarbeitung (AVV / DPA) &amp; EU-TEE Zero-Retention</h2>
+      <h2>4. Haftungsbeschränkung</h2>
       <p>
-        Die Analyse von Texten und öffentlichen Shop-URLs erfolgt im Zero-Retention-Verfahren über das EU-TEE-Modell <code>reax-1.5</code>
-        (EU-Rechenzentren unter Decision Models DPA). Soweit Kunden über ClaimCheck EU ausnahmsweise personenbezogene Daten
-        verarbeiten möchten, gilt die Auftragsverarbeitungsvereinbarung gemäß Art. 28 DSGVO (DPA/AVV der productivity-boost.com
-        Betriebs UG (haftungsbeschränkt) &amp; Co. KG, abrufbar bzw. signierbar auf Anfrage an <a href="mailto:info@decisionmodels.io">info@decisionmodels.io</a>).
-        Es werden keine Kundeninhalte zu Trainingszwecken verwendet.
+        Der Anbieter haftet unbeschränkt für Schäden aus der Verletzung des Lebens, des Körpers oder der Gesundheit sowie bei Vorsatz,
+        grober Fahrlässigkeit und nach dem Produkthaftungsgesetz. Bei leicht fahrlässiger Verletzung wesentlicher Vertragspflichten
+        (Kardinalpflichten) ist die Haftung auf den vertragstypischen, vorhersehbaren Schaden begrenzt. Im Übrigen ist die Haftung
+        für leichte Fahrlässigkeit ausgeschlossen. Der Anbieter haftet insbesondere nicht für Abmahnungen, Bußgelder oder entgangenen
+        Gewinn aus vom Kunden ohne eigene Rechtsprüfung veröffentlichten Werbeaussagen.
+      </p>
+
+      <h2>5. Anwendbares Recht &amp; Gerichtsstand</h2>
+      <p>
+        Es gilt das Recht der Bundesrepublik Deutschland unter Ausschluss des UN-Kaufrechts (CISG). Ist der Kunde Kaufmann,
+        juristische Person des öffentlichen Rechts oder öffentlich-rechtliches Sondervermögen, ist ausschließlicher Gerichtsstand
+        für alle Streitigkeiten aus diesem Vertragsverhältnis der Sitz des Anbieters in Passau.
+      </p>
+
+      <h2 id="avv">6. Auftragsverarbeitungsvereinbarung gemäß Art. 28 DSGVO (AVV / DPA, CC-AVV-1.1)</h2>
+      <p>
+        Soweit der Kunde im Rahmen der Nutzung von ClaimCheck EU personenbezogene Daten verarbeitet, gelten ergänzend folgende
+        Regelungen zur Auftragsverarbeitung gemäß Art. 28 DSGVO zwischen dem Kunden (Verantwortlicher) und dem Anbieter (Auftragsverarbeiter):
+      </p>
+      <ul class="prose-list">
+        <li><strong>Gegenstand, Dauer &amp; Zweck:</strong> Technische Vorprüfung von Produkt- und Werbetexten (Zero-Retention im Arbeitsspeicher über EU-TEE <code>reax-1.5</code>) sowie Speicherung von Workspace-Metadaten (Kunden-Ordner, Artikel-Bezeichnungen, Trefferzähler, Freigabe-Status) für die Dauer des Abonnements.</li>
+        <li><strong>Weisungsbindung &amp; Vertraulichkeit:</strong> Der Anbieter verarbeitet Daten ausschließlich auf dokumentierte Weisung des Kunden (Bedienung der App) und verpflichtet eingesetzte Personen zur Vertraulichkeit. Kein Training auf Kundeninhalten.</li>
+        <li><strong>Technische und organisatorische Maßnahmen (Art. 32 DSGVO):</strong> TLS-Verschlüsselung, attestierte EU-TEE-Inferenz (<code>reax-1.5</code>), Zero-Retention für Prüftexte, rollengetrennte EU-Datenbank (Hetzner Deutschland), signierte HttpOnly-Sitzungen, 14-Tage-Log-Rotation.</li>
+        <li><strong>Unterauftragsverarbeiter:</strong> Der Kunde genehmigt den Einsatz von Hetzner Online GmbH (EU-Hosting/DB), Decision Models EU-TEE-Infrastruktur (EU-Rechenzentren) sowie Resend, Inc. (Einmal-Login-Mail). Wesentliche Änderungen werden mindestens 7 Tage vorab per E-Mail mit Widerspruchsrecht angekündigt.</li>
+        <li><strong>Meldepflicht &amp; Löschung:</strong> Verletzungen des Schutzes personenbezogener Daten meldet der Anbieter unverzüglich, spätestens binnen 48 Stunden nach Kenntnisnahme. Nach Vertragsende werden Workspace-Daten binnen 30 Tagen gelöscht, sofern keine gesetzlichen Aufbewahrungspflichten entgegenstehen.</li>
+      </ul>
+      <p>
+        Auf Wunsch stellt der Anbieter eine separat unterzeichnete PDF-Ausfertigung dieser AVV über <a href="mailto:info@decisionmodels.io">info@decisionmodels.io</a> bereit.
       </p>
     {% endif %}
   </div>

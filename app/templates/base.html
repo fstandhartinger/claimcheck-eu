@@ -6,9 +6,11 @@
   <title>{{ title }}</title>
   <meta name="description" content="{{ description }}">
   <link rel="canonical" href="{{ canonical }}">
+  {% if has_hreflang %}
   <link rel="alternate" hreflang="de" href="{{ de_alt }}">
   <link rel="alternate" hreflang="en" href="{{ en_alt }}">
-  <link rel="alternate" hreflang="x-default" href="{{ cfg.base_url }}/">
+  <link rel="alternate" hreflang="x-default" href="{{ de_alt }}">
+  {% endif %}
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
 
   <meta property="og:type" content="website">
@@ -24,14 +26,14 @@
   <meta name="twitter:description" content="{{ description }}">
   <meta name="twitter:image" content="{{ og_image }}">
 
-  <link rel="stylesheet" href="/static/style.css?v=1">
+  <link rel="stylesheet" href="/static/style.css?v=2">
 
   <script type="application/ld+json">{{ json_ld_app | safe }}</script>
   {% if json_ld_faq %}
   <script type="application/ld+json">{{ json_ld_faq | safe }}</script>
   {% endif %}
 </head>
-<body data-lang="{{ lang }}" data-path="{{ path }}">
+<body data-lang="{{ lang }}" data-path="{{ path }}" data-folder-id="{{ default_folder_id }}">
   <header class="site-header">
     <div class="container header-inner">
       <a href="{{ '/eu-green-claims-checker' if lang == 'en' else '/' }}" class="brand" aria-label="ClaimCheck EU Home">
@@ -44,20 +46,20 @@
 
       <nav class="main-nav" aria-label="Primary Navigation">
         {% if lang == 'en' %}
-          <a href="#scanner">Free Checker</a>
+          <a href="#scanner" class="nav-hide-mobile">Free Checker</a>
           <a href="#pricing">Pricing</a>
-          <a href="#comparison">Compare</a>
-          <a href="/">Deutsch</a>
+          <a href="#comparison" class="nav-hide-mobile">Compare</a>
+          <a href="/">DE</a>
         {% else %}
-          <a href="#scanner">Sofort-Check</a>
-          <a href="/de/empco-richtlinie-pruefen">EmpCo-Guide</a>
+          <a href="#scanner" class="nav-hide-mobile">Sofort-Check</a>
+          <a href="/de/empco-richtlinie-pruefen" class="nav-hide-mobile">EmpCo-Guide</a>
           <a href="#pricing">Preise</a>
           <a href="/eu-green-claims-checker">EN</a>
         {% endif %}
         {% if workspace %}
           <a href="/workspace" class="btn btn-sm btn-secondary">Workspace ({{ workspace.plan | upper }})</a>
         {% else %}
-          <a href="#scanner" class="btn btn-sm btn-primary">{{ 'Scan Free' if lang == 'en' else 'Kostenlos prüfen' }}</a>
+          <a href="#scanner" class="btn btn-sm btn-primary">{{ 'Scan Free' if lang == 'en' else 'Prüfen' }}</a>
         {% endif %}
       </nav>
     </div>
@@ -96,10 +98,10 @@
       <div>
         <h4>{{ 'Product & Legal' if lang == 'en' else 'Produkt & Rechtliches' }}</h4>
         <ul class="footer-links">
-          <li><a href="/workspace">{{ 'Shop / Agency Workspace' if lang == 'en' else 'Shop- / Agentur-Workspace' }}</a></li>
+          <li><a href="/workspace">{{ 'Shop / Agency Workspace & Sign In' if lang == 'en' else 'Workspace & Abo-Anmeldung' }}</a></li>
           <li><a href="/impressum">Impressum (§ 5 DDG)</a></li>
           <li><a href="/datenschutz">{{ 'Privacy & Zero-Retention' if lang == 'en' else 'Datenschutz & Zero-Retention' }}</a></li>
-          <li><a href="/agb">{{ 'B2B Terms & DPA Notice' if lang == 'en' else 'AGB & AVV-Hinweis (B2B)' }}</a></li>
+          <li><a href="/agb">{{ 'B2B Terms & DPA (Art. 28 GDPR)' if lang == 'en' else 'B2B-AGB & AVV (Art. 28 DSGVO)' }}</a></li>
         </ul>
       </div>
     </div>
@@ -118,6 +120,6 @@
   <script>
     window.CLAIMCHECK_EXAMPLES = {{ examples | tojson }};
   </script>
-  <script src="/static/app.js?v=1" defer></script>
+  <script src="/static/app.js?v=2" defer></script>
 </body>
 </html>

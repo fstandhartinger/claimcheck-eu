@@ -19,20 +19,26 @@ class Settings:
     stripe_secret_key: str = os.getenv("STRIPE_SECRET_KEY", "").strip()
     stripe_price_shop: str = os.getenv("STRIPE_PRICE_SHOP", "price_1Urc1pCozVR51OgavueolbkG").strip()
     stripe_price_agency: str = os.getenv("STRIPE_PRICE_AGENCY", "price_1Urc1rCozVR51OgaDP97MCB8").strip()
+    stripe_portal_config: str = os.getenv("STRIPE_PORTAL_CONFIG", "bpc_1UrcTRCozVR51OgaaHZTQJaN").strip()
+
+    resend_api_key: str = os.getenv("RESEND_API_KEY", "").strip()
+    mail_from: str = os.getenv("MAIL_FROM", "ClaimCheck EU <login@mail.mintapis.com>").strip()
 
     session_secret: str = os.getenv("SESSION_SECRET", "") or secrets.token_hex(32)
     rate_limit_salt: str = os.getenv("RATE_LIMIT_SALT", "") or secrets.token_hex(16)
+    database_url: str = os.getenv("DATABASE_URL", "").strip()
     db_path: str = os.getenv("DB_PATH", "/data/claimcheck.db")
 
     free_text_limit: int = int(os.getenv("FREE_TEXT_LIMIT", "3"))
     free_url_limit: int = int(os.getenv("FREE_URL_LIMIT", "1"))
     free_window_seconds: int = int(os.getenv("FREE_WINDOW_SECONDS", "86400"))
-    max_claims_free: int = int(os.getenv("MAX_CLAIMS_FREE", "8"))
-    max_claims_paid: int = int(os.getenv("MAX_CLAIMS_PAID", "20"))
+    max_claims_free: int = int(os.getenv("MAX_CLAIMS_FREE", "12"))
+    max_claims_paid: int = int(os.getenv("MAX_CLAIMS_PAID", "30"))
     max_text_chars: int = int(os.getenv("MAX_TEXT_CHARS", "12000"))
 
-    terms_version: str = "CC-B2B-1.0"
-    dpa_version: str = "CC-AVV-1.0"
+    sub_recheck_seconds: int = int(os.getenv("SUB_RECHECK_SECONDS", "900"))
+    terms_version: str = "CC-B2B-1.1"
+    dpa_version: str = "CC-AVV-1.1"
 
 
 def get_settings() -> Settings:
