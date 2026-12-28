@@ -8,7 +8,7 @@ from dataclasses import dataclass
 @dataclass(frozen=True)
 class Settings:
     app_name: str = "ClaimCheck EU"
-    base_url: str = os.getenv("APP_BASE_URL", "https://greenclaims.app.mintapis.com").rstrip("/")
+    base_url: str = os.getenv("APP_BASE_URL", "https://claimcheck.decisionmodels.io").rstrip("/")
     dm_api_base: str = os.getenv("DM_API_BASE", "https://api.decisionmodels.io").rstrip("/")
     dm_api_key: str = os.getenv("DM_API_KEY", "").strip()
     dm_model: str = os.getenv("DM_MODEL", "reax-1.5").strip() or "reax-1.5"

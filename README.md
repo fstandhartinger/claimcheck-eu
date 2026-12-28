@@ -1,6 +1,6 @@
 # ClaimCheck EU — EU EmpCo (Directive 2024/825) Green Claims Preflight Scanner
 
-Live URL: https://greenclaims.app.mintapis.com
+Live URL: https://claimcheck.decisionmodels.io (legacy alias: https://greenclaims.app.mintapis.com)
 
 Minimalist FastAPI + Jinja2 SSR web application for preflighting product copy, shop URLs, and ad copy against adopted **EU Directive (EU) 2024/825 (EmpCo)** (applying since 27 September 2026) using Decision Models `reax-1.5` (EU-TEE, zero-retention).
 

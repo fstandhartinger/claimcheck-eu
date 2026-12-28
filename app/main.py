@@ -300,6 +300,35 @@ def create_app(
     app.mount("/static", StaticFiles(directory=str(APP_DIR / "static")), name="static")
 
     @app.middleware("http")
+    async def legacy_host_redirect(request: Request, call_next):
+        """Redirect legacy greenclaims.app.mintapis.com GET/HEAD pages to canonical host (301).
+
+        Keep /api/*, /healthz, /static/*, /favicon.ico, /checkout/*, and /workspace/login
+        answering directly on the old host without redirect (DECISIONS dm-apps-own-subdomain-1228).
+        """
+        host = (request.headers.get("host") or "").split(":", 1)[0].strip().lower()
+        target_host = cfg.base_url.replace("https://", "").replace("http://", "").split("/", 1)[0].split(":", 1)[0].lower()
+        if (
+            host == "greenclaims.app.mintapis.com"
+            and target_host
+            and host != target_host
+            and request.method in {"GET", "HEAD"}
+        ):
+            p = request.url.path
+            bypass = (
+                p == "/healthz"
+                or p == "/favicon.ico"
+                or p == "/workspace/login"
+                or p.startswith("/api/")
+                or p.startswith("/static/")
+                or p.startswith("/checkout/")
+            )
+            if not bypass:
+                qs = f"?{request.url.query}" if request.url.query else ""
+                return RedirectResponse(f"{cfg.base_url}{p}{qs}", status_code=301)
+        return await call_next(request)
+
+    @app.middleware("http")
     async def security_headers(request: Request, call_next):
         response = await call_next(request)
         response.headers["X-Content-Type-Options"] = "nosniff"

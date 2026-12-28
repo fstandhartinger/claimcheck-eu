@@ -354,7 +354,7 @@ async def fetch_url_text(
     """
     current_url, validated_ip, ascii_host = validate_public_url(raw_url, lang=lang)
     base_headers = {
-        "User-Agent": "ClaimCheckEU-Preflight/1.0 (+https://greenclaims.app.mintapis.com)",
+        "User-Agent": "ClaimCheckEU-Preflight/1.0 (+https://claimcheck.decisionmodels.io)",
         "Accept": "text/html,application/xhtml+xml,text/plain;q=0.8",
         "Accept-Language": "en-US,en;q=0.9,de;q=0.8" if lang == "en" else "de-DE,de;q=0.9,en;q=0.8",
     }

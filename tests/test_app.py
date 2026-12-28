@@ -187,7 +187,7 @@ def _client(
         free_text_limit=free_text_limit,
         free_url_limit=1,
         sub_recheck_seconds=sub_recheck_seconds,
-        base_url="https://greenclaims.app.mintapis.com",
+        base_url="https://claimcheck.decisionmodels.io",
     )
     app = create_app(
         cfg,
@@ -421,7 +421,7 @@ def test_r4_m1_case_insensitive_returning_buyer_and_webhook(tmp_path: Path) -> N
         resend_api_key="re_test_dummy",
         db_path=str(tmp_path / "m1.db"),
         database_url="",
-        base_url="https://greenclaims.app.mintapis.com",
+        base_url="https://claimcheck.decisionmodels.io",
     )
     app = create_app(
         cfg,
@@ -594,7 +594,7 @@ def test_r5_cra_unclosed_head_maa_line_wraps_and_mac_search_exact_email(tmp_path
         resend_api_key="re_test_dummy",
         db_path=str(tmp_path / "mac.db"),
         database_url="",
-        base_url="https://greenclaims.app.mintapis.com",
+        base_url="https://claimcheck.decisionmodels.io",
     )
     app = create_app(
         cfg,
@@ -651,3 +651,30 @@ def test_r6_linear_html_parser_adversarial_512kb_performance() -> None:
     _, extracted_h, _ = extract_visible_text_from_html(hostile)
     assert (time.perf_counter() - t0) < 0.5
     assert "Unser Produkt ist klimaneutral." in extracted_h
+
+
+def test_legacy_mintapis_host_301_pages_and_no_redirect_for_api_static_checkout(tmp_path: Path) -> None:
+    c, _, _, _ = _client(tmp_path / "host301")
+    old_hdr = {"host": "greenclaims.app.mintapis.com"}
+
+    # Public HTML GET/HEAD pages redirect 301 to canonical claimcheck.decisionmodels.io
+    r_home = c.get("/de/empco-richtlinie-pruefen?utm=1", headers=old_hdr, follow_redirects=False)
+    assert r_home.status_code == 301
+    assert r_home.headers["location"] == "https://claimcheck.decisionmodels.io/de/empco-richtlinie-pruefen?utm=1"
+
+    r_head = c.head("/", headers=old_hdr, follow_redirects=False)
+    assert r_head.status_code == 301
+    assert r_head.headers["location"] == "https://claimcheck.decisionmodels.io/"
+
+    # /healthz, /api/*, /static/*, /checkout/*, /workspace/login MUST answer without redirect on old host!
+    assert c.get("/healthz", headers=old_hdr, follow_redirects=False).status_code == 200
+    assert c.get("/static/favicon.svg", headers=old_hdr, follow_redirects=False).status_code == 200
+    r_co = c.get("/checkout/success", headers=old_hdr, follow_redirects=False)
+    assert r_co.status_code == 302 and r_co.headers["location"] == "/#pricing"
+    r_api = c.post("/api/scan", headers=old_hdr, json={"mode": "text", "lang": "de", "text": "Unser Produkt ist 100 % klimaneutral."})
+    assert r_api.status_code == 200
+
+    # Canonical host serves pages with canonical claimcheck.decisionmodels.io
+    r_new = c.get("/", headers={"host": "claimcheck.decisionmodels.io"}, follow_redirects=False)
+    assert r_new.status_code == 200
+    assert 'href="https://claimcheck.decisionmodels.io/"' in r_new.text
