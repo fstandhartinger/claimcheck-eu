@@ -55,6 +55,7 @@ APP_DIR = Path(__file__).resolve().parent
 TEMPLATES = Jinja2Templates(directory=str(APP_DIR / "templates"))
 LEGACY_HOST = "greenclaims.app.mintapis.com"
 WORKSPACE_COOKIE = "cc_ws"
+INDEXNOW_VERIFICATION = "9cdaa0b5e9854387ad946fdacbdd946d"
 
 
 class FreeRateLimiter:
@@ -629,6 +630,10 @@ def create_app(
             "Disallow: /workspace/login\n"
             f"Sitemap: {cfg.base_url}/sitemap.xml\n"
         )
+
+    @app.api_route(f"/{INDEXNOW_VERIFICATION}.txt", methods=["GET", "HEAD"], response_class=PlainTextResponse)
+    async def indexnow_verification() -> str:
+        return INDEXNOW_VERIFICATION
 
     @app.api_route("/sitemap.xml", methods=["GET", "HEAD"])
     async def sitemap_xml() -> Response:
