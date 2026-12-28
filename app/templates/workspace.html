@@ -168,7 +168,7 @@
           </div>
           <div style="min-width: 220px;">
             <label class="sr-only" for="review-folder-filter">Nach Kunden-Ordner filtern</label>
-            <select id="review-folder-filter" class="folder-filter-select" data-total-pages="{{ total_pages }}">
+            <select id="review-folder-filter" class="folder-filter-select" data-total-pages="{{ total_pages }}" autocomplete="off">
               <option value="">Alle Kunden-Ordner</option>
               {% for c in clients %}
               <option value="{{ c.id }}" {{ 'selected' if folder_filter == c.id else '' }}>{{ c.client_name }}</option>

@@ -629,8 +629,25 @@ def test_r6_linear_html_parser_adversarial_512kb_performance() -> None:
         assert dt < 0.5, f"HTML extraction took too long: {dt:.3f}s"
         assert len(text) > 0
 
-    # Self-closing <svg/> must not swallow body
+    # Self-closing <svg/> and unclosed <svg> (with or without enclosing <div>) must not swallow body (MA-D!)
     edge = "<title>Shop Titel</title><body><svg/><p>Unser Versand ist 100 % klimaneutral.</p></body>"
     title, extracted, _ = extract_visible_text_from_html(edge)
     assert title == "Shop Titel"
     assert "Unser Versand ist 100 % klimaneutral." in extracted
+
+    unclosed_svg = (
+        '<!DOCTYPE html><html lang=de><head><title>Test Shop Demo</title>'
+        '<meta name="description" content="Schuhe und Taschen online kaufen"></head><body>'
+        '<div class="logo"><svg viewBox="0 0 10 10"><path d="M0 0h10"></path></div>'
+        '<h1>Unser Sneaker</h1><p>Unser Versand ist 100 % klimaneutral.</p></body></html>'
+    )
+    _, extracted_svg, _ = extract_visible_text_from_html(unclosed_svg)
+    assert "Unser Sneaker" in extracted_svg
+    assert "Unser Versand ist 100 % klimaneutral." in extracted_svg
+
+    # m-1: Adversarial <svg> flood + mismatched </style> flood (512 KB) stays strictly O(N) (< 0.5s!)
+    hostile = ("<svg>" * 51_200) + ("</style>" * 32_000) + "<p>Unser Produkt ist klimaneutral.</p>"
+    t0 = time.perf_counter()
+    _, extracted_h, _ = extract_visible_text_from_html(hostile)
+    assert (time.perf_counter() - t0) < 0.5
+    assert "Unser Produkt ist klimaneutral." in extracted_h

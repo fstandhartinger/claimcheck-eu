@@ -190,14 +190,15 @@ BLOCK_TAGS = frozenset(
     }
 )
 SKIP_TAGS = frozenset({"script", "style", "noscript", "svg", "iframe", "template"})
+SVG_BREAKOUT_TAGS = BLOCK_TAGS | {"b", "body", "br", "em", "head", "html", "i", "img", "small", "span", "strong", "sub", "sup", "u"}
 _WS_RE = re.compile(r"\s+")
 _HWS_RE = re.compile(r"[ \t\r\f\v]+")
 
 
 class _LinearVisibleTextParser(HTMLParser):
-    """Strictly O(N), zero-recursion HTML visible-text extractor.
+    """Strictly amortized O(N), zero-recursion HTML visible-text extractor.
 
-    Immune to deeply nested/unclosed HTML5 tags (<head>, <p>, <li>, <font>), preserves inline markup
+    Immune to deeply nested/unclosed HTML5 tags (<head>, <p>, <li>, <font>, <svg>), preserves inline markup
     (CO<sub>2</sub>-neutral, <strong>nicht</strong> klimaneutral), keeps <nav> and <footer> claims,
     and collapses source line-wraps outside <pre>.
     """
@@ -208,8 +209,15 @@ class _LinearVisibleTextParser(HTMLParser):
         self.meta_desc: str = ""
         self.chunks: list[str] = []
         self.skip_stack: list[str] = []
+        self.skip_counts: dict[str, int] = {}
         self.in_title: bool = False
         self.pre_depth: int = 0
+
+    def _break_out_of_svg(self, tag: str) -> None:
+        if tag in SVG_BREAKOUT_TAGS:
+            while self.skip_stack and self.skip_stack[-1] == "svg":
+                self.skip_stack.pop()
+                self.skip_counts["svg"] = max(0, self.skip_counts.get("svg", 1) - 1)
 
     def _capture_meta(self, attrs: list[tuple[str, str | None]]) -> None:
         if self.meta_desc:
@@ -230,8 +238,10 @@ class _LinearVisibleTextParser(HTMLParser):
         if t == "meta":
             self._capture_meta(attrs)
             return
+        self._break_out_of_svg(t)
         if t in SKIP_TAGS:
             self.skip_stack.append(t)
+            self.skip_counts[t] = self.skip_counts.get(t, 0) + 1
             return
         if self.skip_stack:
             return
@@ -239,7 +249,6 @@ class _LinearVisibleTextParser(HTMLParser):
             self.in_title = True
             return
         if self.in_title and (t == "body" or t in BLOCK_TAGS):
-            # Guard against malformed unclosed <title> swallowing body
             self.in_title = False
         if t == "br":
             self.chunks.append("\n")
@@ -253,6 +262,7 @@ class _LinearVisibleTextParser(HTMLParser):
         if t == "meta":
             self._capture_meta(attrs)
             return
+        self._break_out_of_svg(t)
         if self.skip_stack:
             return
         if t == "br" or t in BLOCK_TAGS:
@@ -260,10 +270,15 @@ class _LinearVisibleTextParser(HTMLParser):
 
     def handle_endtag(self, tag: str) -> None:
         t = tag.lower()
+        self._break_out_of_svg(t)
         if t in SKIP_TAGS:
-            for i in range(len(self.skip_stack) - 1, -1, -1):
-                if self.skip_stack[i] == t:
-                    del self.skip_stack[i:]
+            # O(1) guard + amortized O(1) pop guarantees strict O(N) total time even on mismatched </style> floods
+            if self.skip_counts.get(t, 0) <= 0:
+                return
+            while self.skip_stack:
+                popped = self.skip_stack.pop()
+                self.skip_counts[popped] = max(0, self.skip_counts.get(popped, 1) - 1)
+                if popped == t:
                     break
             return
         if self.skip_stack:
