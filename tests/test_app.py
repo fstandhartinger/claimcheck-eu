@@ -607,3 +607,30 @@ def test_r5_cra_unclosed_head_maa_line_wraps_and_mac_search_exact_email(tmp_path
     assert r.status_code == 200
     assert len(sent_mails) == 0
     assert app.state.db.find_workspace_by_email("mueller@example.org") is None
+
+
+def test_r6_linear_html_parser_adversarial_512kb_performance() -> None:
+    """512 KB adversarial unclosed-tag HTML must parse in strictly linear O(N) time (< 0.5s each)."""
+    n = 512_000
+
+    def fill(unit: str) -> str:
+        return (unit * (n // len(unit) + 1))[:n]
+
+    cases = [
+        fill("<div class=x>\n  <p>Unser Sneaker ist toll.\n  Jetzt kaufen.</p>\n</div>\n"),
+        fill("<p>Absatz Text\n"),
+        "<ul>" + fill("<li>Artikel\n"),
+        fill("<font>ab "),
+    ]
+    for html in cases:
+        t0 = time.perf_counter()
+        _, text, _ = extract_visible_text_from_html(html)
+        dt = time.perf_counter() - t0
+        assert dt < 0.5, f"HTML extraction took too long: {dt:.3f}s"
+        assert len(text) > 0
+
+    # Self-closing <svg/> must not swallow body
+    edge = "<title>Shop Titel</title><body><svg/><p>Unser Versand ist 100 % klimaneutral.</p></body>"
+    title, extracted, _ = extract_visible_text_from_html(edge)
+    assert title == "Shop Titel"
+    assert "Unser Versand ist 100 % klimaneutral." in extracted

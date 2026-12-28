@@ -8,12 +8,12 @@ import re
 import socket
 import time
 from dataclasses import dataclass
+from html.parser import HTMLParser
 from typing import Any
 from urllib.parse import urljoin, urlparse, urlunparse
 
 import httpx
 import idna
-from bs4 import BeautifulSoup, Comment, NavigableString
 
 from app.config import Settings
 from app.content import EMPCO_CRITERIA
@@ -189,48 +189,123 @@ BLOCK_TAGS = frozenset(
         "table", "tbody", "td", "tfoot", "th", "thead", "tr", "ul",
     }
 )
+SKIP_TAGS = frozenset({"script", "style", "noscript", "svg", "iframe", "template"})
+_WS_RE = re.compile(r"\s+")
+_HWS_RE = re.compile(r"[ \t\r\f\v]+")
+
+
+class _LinearVisibleTextParser(HTMLParser):
+    """Strictly O(N), zero-recursion HTML visible-text extractor.
+
+    Immune to deeply nested/unclosed HTML5 tags (<head>, <p>, <li>, <font>), preserves inline markup
+    (CO<sub>2</sub>-neutral, <strong>nicht</strong> klimaneutral), keeps <nav> and <footer> claims,
+    and collapses source line-wraps outside <pre>.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.title_parts: list[str] = []
+        self.meta_desc: str = ""
+        self.chunks: list[str] = []
+        self.skip_stack: list[str] = []
+        self.in_title: bool = False
+        self.pre_depth: int = 0
+
+    def _capture_meta(self, attrs: list[tuple[str, str | None]]) -> None:
+        if self.meta_desc:
+            return
+        name = ""
+        content = ""
+        for k, v in attrs:
+            lk = (k or "").lower()
+            if lk == "name":
+                name = (v or "").strip().lower()
+            elif lk == "content":
+                content = (v or "").strip()
+        if name == "description" and content:
+            self.meta_desc = content
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        t = tag.lower()
+        if t == "meta":
+            self._capture_meta(attrs)
+            return
+        if t in SKIP_TAGS:
+            self.skip_stack.append(t)
+            return
+        if self.skip_stack:
+            return
+        if t == "title":
+            self.in_title = True
+            return
+        if self.in_title and (t == "body" or t in BLOCK_TAGS):
+            # Guard against malformed unclosed <title> swallowing body
+            self.in_title = False
+        if t == "br":
+            self.chunks.append("\n")
+        elif t in BLOCK_TAGS:
+            self.chunks.append("\n")
+            if t == "pre":
+                self.pre_depth += 1
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        t = tag.lower()
+        if t == "meta":
+            self._capture_meta(attrs)
+            return
+        if self.skip_stack:
+            return
+        if t == "br" or t in BLOCK_TAGS:
+            self.chunks.append("\n")
+
+    def handle_endtag(self, tag: str) -> None:
+        t = tag.lower()
+        if t in SKIP_TAGS:
+            for i in range(len(self.skip_stack) - 1, -1, -1):
+                if self.skip_stack[i] == t:
+                    del self.skip_stack[i:]
+                    break
+            return
+        if self.skip_stack:
+            return
+        if t == "title":
+            self.in_title = False
+            return
+        if t in BLOCK_TAGS:
+            self.chunks.append("\n")
+            if t == "pre" and self.pre_depth > 0:
+                self.pre_depth -= 1
+
+    def handle_data(self, data: str) -> None:
+        if not data or self.skip_stack:
+            return
+        if self.in_title:
+            self.title_parts.append(data)
+            return
+        if self.pre_depth > 0:
+            self.chunks.append(data)
+        else:
+            self.chunks.append(_WS_RE.sub(" ", data))
 
 
 def extract_visible_text_from_html(html: str, max_chars: int = 12_000) -> tuple[str, str, bool]:
-    """Extract ALL visible text from HTML (including nav, footer, divs, spans, headings) preserving inline tags.
+    """Extract ALL visible text from HTML in O(N) time without DOM recursion.
 
-    Inserts line breaks ONLY around block elements & <br> so inline markup like
-    CO<sub>2</sub>-neutral or <strong>nicht</strong> klimaneutral never breaks mid-sentence (fixes C-1!).
     Returns (title, extracted_text, was_truncated).
     """
-    soup = BeautifulSoup(html, "html.parser")
-    title = (soup.title.string or "").strip() if soup.title and soup.title.string else ""
-    meta_desc = ""
-    md = soup.find("meta", attrs={"name": re.compile(r"^description$", re.I)})
-    if md and md.get("content"):
-        meta_desc = str(md["content"]).strip()
+    parser = _LinearVisibleTextParser()
+    parser.feed(html)
+    parser.close()
 
-    for tag in soup(["script", "style", "noscript", "svg", "iframe", "template", "title"]):
-        tag.decompose()
+    title = _WS_RE.sub(" ", "".join(parser.title_parts)).strip()
+    meta_desc = _WS_RE.sub(" ", parser.meta_desc).strip()
+    raw_text = "".join(parser.chunks)
 
-    # Remove HTML comments and collapse source line-wraps inside text nodes outside <pre> (fixes MA-A!)
-    for node in list(soup.descendants):
-        if isinstance(node, Comment):
-            node.extract()
-        elif isinstance(node, NavigableString):
-            if node.find_parent("pre") is None:
-                collapsed = re.sub(r"\s+", " ", str(node))
-                if collapsed != str(node):
-                    node.replace_with(collapsed)
-
-    for br in soup.find_all("br"):
-        br.replace_with("\n")
-
-    for tag in soup.find_all(BLOCK_TAGS):
-        tag.insert_before("\n")
-        tag.insert_after("\n")
-
-    raw_text = soup.get_text("")
     lines: list[str] = []
     seen: set[str] = set()
 
     def _add(line: str) -> None:
-        cleaned = re.sub(r"[ \t\r\f\v]+", " ", line).strip()
+        cleaned = _HWS_RE.sub(" ", line).strip()
         if not cleaned or not any(ch.isalnum() for ch in cleaned):
             return
         norm = cleaned.lower()
@@ -345,7 +420,7 @@ async def fetch_url_text(
         txt_trunc = len(full_txt) > max_chars
         return current_url, urlparse(current_url).hostname or current_url, full_txt[:max_chars], (bytes_truncated or txt_trunc)
 
-    title, extracted, txt_trunc = extract_visible_text_from_html(html, max_chars=max_chars)
+    title, extracted, txt_trunc = await asyncio.to_thread(extract_visible_text_from_html, html, max_chars)
     if len(extracted) < 10:
         raise UrlFetchError(
             _msg(
