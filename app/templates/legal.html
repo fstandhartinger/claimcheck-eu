@@ -75,13 +75,13 @@
         Eingereichte Produkt- und Werbetexte sowie abgerufene öffentliche Shop-Seiten werden ausschließlich im Arbeitsspeicher
         verarbeitet, um die EU-EmpCo-Vorprüfung über das EU-TEE-Entscheidungsmodell <code>reax-1.5</code> (Decision Models EU-Tier,
         attestierte vertrauliche EU-Rechenzentren) durchzuführen. Es erfolgt <strong>keine dauerhafte Speicherung</strong> der Prüftexte
-        in Datenbanken oder Anwendungs-Logs und <strong>kein KI-Training</strong> auf Kundeninhalten (Art. 6 Abs. 1 lit. b DSGVO).
+        oder URL-Inhalte in Datenbanken oder Anwendungs-Logs und <strong>kein KI-Training</strong> auf Kundeninhalten (Art. 6 Abs. 1 lit. b DSGVO).
       </p>
 
       <h2>4. Missbrauchsschutz &amp; Rate-Limiting</h2>
       <p>
-        Zur Begrenzung der kostenlosen Kontingente (3 Text-Checks &amp; 1 URL-Scan pro 24 Stunden) wird im Arbeitsspeicher ein kryptografisch
-        gesalzener Kurz-Hash der Client-IP für maximal 24 Stunden vorgehalten (Art. 6 Abs. 1 lit. f DSGVO).
+        Zur Begrenzung der kostenlosen Kontingente (3 Text-Checks &amp; 1 URL-Scan pro 24 Stunden) sowie von Anmeldelink-Anfragen wird im
+        Arbeitsspeicher ein kryptografisch gesalzener Kurz-Hash vorgehalten und automatisiert nach Ablauf des Zeitfensters bereinigt (Art. 6 Abs. 1 lit. f DSGVO).
       </p>
 
       <h2>5. Bezahlte Workspaces, Stripe-Abrechnung &amp; Aufbewahrungsfristen</h2>
@@ -94,8 +94,8 @@
         übermittelt und sind 15 Minuten gültig.
       </p>
       <p>
-        <strong>Speicherfristen:</strong> Workspace-Metadaten werden nach Vertragsende innerhalb von 30 Tagen gelöscht;
-        Nachweise über Vertragsannahme/Einwilligungen bewahren wir bis zum Ablauf des dritten Kalenderjahres nach Vertragsende auf;
+        <strong>Speicherfristen:</strong> Workspace-Metadaten (Ordner, Protokoll-Einträge, Kontodaten) werden nach Vertragsende innerhalb von 30 Tagen
+        automatisiert gelöscht; Nachweise über Vertragsannahme/Einwilligungen bewahren wir bis zum Ablauf des dritten Kalenderjahres nach Vertragsende auf;
         steuer- und handelsrechtliche Rechnungsdaten unterliegen der gesetzlichen Aufbewahrungspflicht von bis zu 10 Jahren (§ 147 AO, § 257 HGB).
         Nach erfolgreicher Anmeldung wird ein technisch notwendiges, signiertes HttpOnly-Cookie (<code>cc_ws</code>, max. 30 Tage) gesetzt.
       </p>
@@ -123,7 +123,7 @@
 
     {% else %}
       <span class="eyebrow">B2B-Bedingungen &amp; AVV (Art. 28 DSGVO)</span>
-      <h1>AGB &amp; Auftragsverarbeitung (Version CC-B2B-1.1 / CC-AVV-1.1)</h1>
+      <h1>AGB &amp; Auftragsverarbeitung (Version CC-B2B-1.2 / CC-AVV-1.2)</h1>
       <p><strong>Stand:</strong> 28. Dezember 2026</p>
 
       <h2>1. Geltungsbereich &amp; Vertragsschluss (B2B)</h2>
@@ -169,17 +169,21 @@
         für alle Streitigkeiten aus diesem Vertragsverhältnis der Sitz des Anbieters in Passau.
       </p>
 
-      <h2 id="avv">6. Auftragsverarbeitungsvereinbarung gemäß Art. 28 DSGVO (AVV / DPA, CC-AVV-1.1)</h2>
+      <h2 id="avv">6. Auftragsverarbeitungsvereinbarung gemäß Art. 28 DSGVO (AVV / DPA, CC-AVV-1.2)</h2>
       <p>
-        Soweit der Kunde im Rahmen der Nutzung von ClaimCheck EU personenbezogene Daten verarbeitet, gelten ergänzend folgende
-        Regelungen zur Auftragsverarbeitung gemäß Art. 28 DSGVO zwischen dem Kunden (Verantwortlicher) und dem Anbieter (Auftragsverarbeiter):
+        Soweit der Kunde im Rahmen der Nutzung von ClaimCheck EU personenbezogene Daten verarbeitet, gelten diese Bestimmungen als
+        Auftragsverarbeitungsvereinbarung gemäß Art. 28 Abs. 3 DSGVO zwischen dem Kunden (Verantwortlicher) und dem Anbieter (Auftragsverarbeiter):
       </p>
       <ul class="prose-list">
-        <li><strong>Gegenstand, Dauer &amp; Zweck:</strong> Technische Vorprüfung von Produkt- und Werbetexten (Zero-Retention im Arbeitsspeicher über EU-TEE <code>reax-1.5</code>) sowie Speicherung von Workspace-Metadaten (Kunden-Ordner, Artikel-Bezeichnungen, Trefferzähler, Freigabe-Status) für die Dauer des Abonnements.</li>
-        <li><strong>Weisungsbindung &amp; Vertraulichkeit:</strong> Der Anbieter verarbeitet Daten ausschließlich auf dokumentierte Weisung des Kunden (Bedienung der App) und verpflichtet eingesetzte Personen zur Vertraulichkeit. Kein Training auf Kundeninhalten.</li>
-        <li><strong>Technische und organisatorische Maßnahmen (Art. 32 DSGVO):</strong> TLS-Verschlüsselung, attestierte EU-TEE-Inferenz (<code>reax-1.5</code>), Zero-Retention für Prüftexte, rollengetrennte EU-Datenbank (Hetzner Deutschland), signierte HttpOnly-Sitzungen, 14-Tage-Log-Rotation.</li>
-        <li><strong>Unterauftragsverarbeiter:</strong> Der Kunde genehmigt den Einsatz von Hetzner Online GmbH (EU-Hosting/DB), Decision Models EU-TEE-Infrastruktur (EU-Rechenzentren) sowie Resend, Inc. (Einmal-Login-Mail). Wesentliche Änderungen werden mindestens 7 Tage vorab per E-Mail mit Widerspruchsrecht angekündigt.</li>
-        <li><strong>Meldepflicht &amp; Löschung:</strong> Verletzungen des Schutzes personenbezogener Daten meldet der Anbieter unverzüglich, spätestens binnen 48 Stunden nach Kenntnisnahme. Nach Vertragsende werden Workspace-Daten binnen 30 Tagen gelöscht, sofern keine gesetzlichen Aufbewahrungspflichten entgegenstehen.</li>
+        <li><strong>Gegenstand, Art, Zweck &amp; Dauer (Art. 28 Abs. 3 S. 1):</strong> Softwaregestützte Vorprüfung von Produkt- und Werbetexten (Zero-Retention im Arbeitsspeicher über EU-TEE <code>reax-1.5</code>) sowie Verwaltung von Workspace-Metadaten (Kunden-Ordner, Artikel-Bezeichnungen, aggregierte Zähler, Freigabe-Status) für die Dauer des Hauptvertrags.</li>
+        <li><strong>Arten personenbezogener Daten &amp; Kategorien betroffener Personen:</strong> Geschäftliche Kontaktdaten von Ansprechpartnern des Kunden (E-Mail-Adresse für Login/Abrechnung, Rechnungsdaten), ggf. in Kunden-Ordnernamen oder Artikel-Notizen enthaltene Namen sowie ausnahmsweise versehentlich in eingereichten Prüftexten enthaltene Angaben zu Kunden, Mitarbeitern oder Ansprechpartnern.</li>
+        <li><strong>Weisungsbindung &amp; Vertraulichkeit (Art. 28 Abs. 3 lit. a, b):</strong> Der Anbieter verarbeitet Daten ausschließlich auf dokumentierte Weisung des Kunden (Bedienung der App / schriftliche Einzelweisung), informiert den Kunden bei rechtswidrigen Weisungen und verpflichtet alle eingesetzten Personen zur Vertraulichkeit. Kein Training auf Kundeninhalten.</li>
+        <li><strong>Technische und organisatorische Maßnahmen (Art. 28 Abs. 3 lit. c, Art. 32 DSGVO):</strong> TLS-Verschlüsselung, attestierte EU-TEE-Inferenz (<code>reax-1.5</code>), Zero-Retention für Prüftexte, rollengetrennte EU-Datenbank (Hetzner Deutschland), signierte HttpOnly-Sitzungen, 14-Tage-Log-Rotation.</li>
+        <li><strong>Unterauftragsverarbeiter (Art. 28 Abs. 3 lit. d, Abs. 2):</strong> Allgemeine Genehmigung für Hetzner Online GmbH (EU-Hosting/DB), Decision Models EU-TEE-Infrastruktur (EU-Rechenzentren) sowie Resend, Inc. (Einmal-Login-Mail, EU-SCCs). Wesentliche Änderungen werden mindestens 7 Tage vorab per E-Mail angekündigt; dem Kunden steht ein begründetes Widerspruchsrecht (mit Kündigungsrecht bei ungelöstem Widerspruch) zu.</li>
+        <li><strong>Unterstützung bei Betroffenenrechten (Art. 28 Abs. 3 lit. e):</strong> Der Anbieter unterstützt den Kunden angesichts der Art der Verarbeitung nach Möglichkeit mit geeigneten technischen und organisatorischen Maßnahmen bei der Beantwortung von Anträgen auf Wahrnehmung der Rechte nach Kapitel III DSGVO (Auskunft, Berichtigung, Löschung, Datenübertragbarkeit).</li>
+        <li><strong>Unterstützung bei Art. 32–36 DSGVO &amp; Meldepflicht (Art. 28 Abs. 3 lit. f):</strong> Der Anbieter unterstützt den Kunden bei der Einhaltung der Pflichten aus Art. 32 bis 36 DSGVO (Datensicherheit, Datenschutz-Folgenabschätzung, vorherige Konsultation) und meldet Verletzungen des Schutzes personenbezogener Daten unverzüglich, spätestens binnen 48 Stunden nach Kenntnisnahme.</li>
+        <li><strong>Rückgabe oder Löschung nach Wahl des Kunden (Art. 28 Abs. 3 lit. g):</strong> Nach Abschluss der Erbringung der Verarbeitungsleistungen gibt der Anbieter nach Wahl des Kunden alle gespeicherten Workspace-Daten heraus (jederzeit per CSV-Export oder auf Anforderung per E-Mail) oder löscht diese einschließlich vorhandener Kopien spätestens binnen 30 Tagen nach Vertragsende, sofern keine Unions- oder mitgliedstaatliche Aufbewahrungspflicht besteht.</li>
+        <li><strong>Nachweis- &amp; Prüfrechte / Audits (Art. 28 Abs. 3 lit. h):</strong> Der Anbieter stellt dem Kunden alle erforderlichen Informationen zum Nachweis der Einhaltung der in Art. 28 DSGVO niedergelegten Pflichten zur Verfügung und ermöglicht Überprüfungen — einschließlich Inspektionen — durch den Kunden oder einen von ihm beauftragten, zur Verschwiegenheit verpflichteten Prüfer nach angemessener Vorankündigung (regelmäßig 14 Tage, bei konkretem Anlass unverzüglich).</li>
       </ul>
       <p>
         Auf Wunsch stellt der Anbieter eine separat unterzeichnete PDF-Ausfertigung dieser AVV über <a href="mailto:info@decisionmodels.io">info@decisionmodels.io</a> bereit.

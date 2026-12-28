@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+
+{% block content %}
+<section class="section">
+  <div class="container narrow">
+    <div class="workspace-locked-card">
+      <span class="eyebrow">Einmal-Anmeldelink</span>
+      <h1>Anmeldung für ClaimCheck EU bestätigen</h1>
+      <p>Klicken Sie auf den Button, um Ihren geschützten Shop- oder Agentur-Workspace zu öffnen. Der Link wird erst durch diesen Klick eingelöst (Schutz gegen automatische E-Mail-Scanner).</p>
+      <form method="post" action="/workspace/login" style="margin-top: 1rem;">
+        <input type="hidden" name="token" value="{{ token }}">
+        <button type="submit" class="btn btn-primary btn-lg">Jetzt im Workspace anmelden</button>
+      </form>
+    </div>
+  </div>
+</section>
+{% endblock %}

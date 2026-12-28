@@ -57,7 +57,7 @@
           <a href="/eu-green-claims-checker">EN</a>
         {% endif %}
         {% if workspace %}
-          <a href="/workspace" class="btn btn-sm btn-secondary">Workspace ({{ workspace.plan | upper }})</a>
+          <a href="/workspace" class="btn btn-sm btn-secondary">Workspace<span class="nav-hide-mobile"> ({{ workspace.plan | upper }})</span></a>
         {% else %}
           <a href="#scanner" class="btn btn-sm btn-primary">{{ 'Scan Free' if lang == 'en' else 'Prüfen' }}</a>
         {% endif %}

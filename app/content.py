@@ -183,8 +183,8 @@ COMPETITOR_ROWS_DE: list[dict[str, str]] = [
     {
         "name": "GreenClaims Scanner (greenclaims-scanner.com)",
         "price": "Pro 29 €/Mo · Business 79 €/Mo zzgl. USt. (Preisliste 11/2026)",
-        "scope": "Pro: bis 50 Scans/Tag, geplante Scans bis 100 Seiten, wöchentliches Monitoring; Business: 200 Scans/Tag, 5 Sites, REST-API",
-        "workflow": "PDF- & CSV-Berichte, geplantes Monitoring; kein Multi-Client-Freigabe-Status",
+        "scope": "Pro: bis 50 Scans/Tag, geplante Scans bis 100 Seiten, wöchentliches Monitoring; Business: 200 Scans/Tag, bis 500 Seiten/Scan, tägliches Monitoring, Dokument-Scans, 5 Sites, REST-API",
+        "workflow": "PDF- & CSV-Berichte, geplantes Monitoring; Multi-Client-Freigabe-Status auf der Preisseite nicht angegeben",
         "privacy": "EU-TEE-Attestierung auf der Preisseite nicht dokumentiert",
         "highlight": "0",
     },
@@ -210,8 +210,8 @@ COMPETITOR_ROWS_EN: list[dict[str, str]] = [
     {
         "name": "GreenClaims Scanner (greenclaims-scanner.com)",
         "price": "Pro €29/mo · Business €79/mo excl. VAT (pricing observed Nov 2026)",
-        "scope": "Pro: up to 50 scans/day, scheduled scans up to 100 pages, weekly monitoring; Business: 200 scans/day, 5 sites, REST API",
-        "workflow": "PDF & CSV reports, scheduled site monitoring; no multi-client sign-off status queue",
+        "scope": "Pro: up to 50 scans/day, scheduled scans up to 100 pages, weekly monitoring; Business: 200 scans/day, up to 500 pages/scan, daily monitoring, document scans, 5 sites, REST API",
+        "workflow": "PDF & CSV reports, scheduled site monitoring; multi-client sign-off status queue not stated on pricing page",
         "privacy": "No EU-TEE attestation published on pricing page",
         "highlight": "0",
     },

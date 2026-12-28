@@ -116,6 +116,8 @@ class AppDB:
                 used_this_month INTEGER NOT NULL DEFAULT 0,
                 quota_month TEXT NOT NULL,
                 activated_at TEXT NOT NULL DEFAULT '',
+                cookie_issued INTEGER NOT NULL DEFAULT 0,
+                ended_at TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL
             )
             """,
@@ -157,6 +159,31 @@ class AppDB:
         with self._conn() as conn:
             for s in stmts:
                 conn.execute(s)
+            # Safe additive migrations for existing prod Postgres table
+            for col_def in ("cookie_issued INTEGER NOT NULL DEFAULT 0", "ended_at TEXT NOT NULL DEFAULT ''"):
+                col_name = col_def.split()[0]
+                try:
+                    if self.is_pg:
+                        conn.execute(f"ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS {col_def}")
+                    else:
+                        cols = [r["name"] for r in conn.execute("PRAGMA table_info(workspaces)").fetchall()]
+                        if col_name not in cols:
+                            conn.execute(f"ALTER TABLE workspaces ADD COLUMN {col_def}")
+                except Exception:
+                    pass
+            # Purge expired magic links & workspaces canceled >30 days ago (retention enforcement)
+            cutoff_30d = (datetime.now(timezone.utc) - timedelta(days=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            self._exec(conn, "DELETE FROM magic_links WHERE expires_at < ?", (_utc_now(),))
+            stale = self._exec(
+                conn,
+                "SELECT id FROM workspaces WHERE ended_at != '' AND ended_at < ?",
+                (cutoff_30d,),
+            ).fetchall()
+            for r in stale:
+                wid = r["id"]
+                self._exec(conn, "DELETE FROM review_logs WHERE workspace_id = ?", (wid,))
+                self._exec(conn, "DELETE FROM client_folders WHERE workspace_id = ?", (wid,))
+                self._exec(conn, "DELETE FROM workspaces WHERE id = ?", (wid,))
 
     def record_funnel_event(self, event_name: str, page_path: str, lang: str = "de", plan: str = "") -> None:
         now = _utc_now()
@@ -189,20 +216,32 @@ class AppDB:
                 (stripe_session_id, acc_id),
             )
 
-    def activate_workspace_once(
+    def verify_checkout_acceptance(self, acc_id: str, stripe_session_id: str) -> bool:
+        if not acc_id or not stripe_session_id:
+            return False
+        with self._conn() as conn:
+            row = self._exec(
+                conn,
+                "SELECT id FROM checkout_acceptances WHERE id = ? AND stripe_session_id = ?",
+                (acc_id, stripe_session_id),
+            ).fetchone()
+            return row is not None
+
+    def upsert_workspace_from_subscription(
         self,
         *,
         stripe_session_id: str,
         plan: str,
-        stripe_customer_id: str = "",
-        stripe_subscription_id: str = "",
-        customer_email: str = "",
+        stripe_customer_id: str,
+        stripe_subscription_id: str,
+        customer_email: str,
         subscription_status: str = "active",
+        issue_cookie: bool = False,
     ) -> tuple[dict[str, Any], bool]:
-        """Create and activate a workspace from a Stripe Checkout session exactly once.
+        """Ensure workspace exists for a verified ClaimCheck EU subscription.
 
-        Returns (workspace_dict, newly_activated). If already activated earlier, newly_activated is False
-        so the success URL cannot be reused as a permanent bearer link.
+        Tracks cookie_issued separately from existence (fixes MA-3 + CR-1!).
+        Returns (workspace_dict, cookie_granted_now).
         """
         now = _utc_now()
         month_key = now[:7]
@@ -210,11 +249,28 @@ class AppDB:
         with self._conn() as conn:
             existing = self._exec(
                 conn,
-                "SELECT * FROM workspaces WHERE stripe_session_id = ?",
-                (stripe_session_id,),
+                "SELECT * FROM workspaces WHERE stripe_subscription_id = ? OR stripe_session_id = ? LIMIT 1",
+                (stripe_subscription_id, stripe_session_id),
             ).fetchone()
             if existing:
-                return dict(existing), False
+                ws = dict(existing)
+                # Update status/plan if refreshed
+                self._exec(
+                    conn,
+                    "UPDATE workspaces SET subscription_status = ?, plan = ?, monthly_quota = ?, status_checked_at = ? WHERE id = ?",
+                    (subscription_status, plan, quota, now, ws["id"]),
+                )
+                if issue_cookie and not ws.get("cookie_issued"):
+                    cur = self._exec(
+                        conn,
+                        "UPDATE workspaces SET cookie_issued = 1, activated_at = ? WHERE id = ? AND cookie_issued = 0",
+                        (now, ws["id"]),
+                    )
+                    granted = cur.rowcount == 1
+                    row = self._exec(conn, "SELECT * FROM workspaces WHERE id = ?", (ws["id"],)).fetchone()
+                    return dict(row), granted
+                row = self._exec(conn, "SELECT * FROM workspaces WHERE id = ?", (ws["id"],)).fetchone()
+                return dict(row), False
 
             ws_id = f"ws_{uuid.uuid4().hex[:16]}"
             self._exec(
@@ -223,8 +279,8 @@ class AppDB:
                 INSERT INTO workspaces
                 (id, stripe_customer_id, stripe_subscription_id, stripe_session_id, customer_email,
                  plan, subscription_status, status_checked_at, monthly_quota, used_this_month,
-                 quota_month, activated_at, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+                 quota_month, activated_at, cookie_issued, ended_at, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, '', ?)
                 """,
                 (
                     ws_id,
@@ -237,7 +293,8 @@ class AppDB:
                     now,
                     quota,
                     month_key,
-                    now,
+                    now if issue_cookie else "",
+                    1 if issue_cookie else 0,
                     now,
                 ),
             )
@@ -247,7 +304,7 @@ class AppDB:
                 (f"cl_{uuid.uuid4().hex[:12]}", ws_id, "Standard-Shop", "", now),
             )
             row = self._exec(conn, "SELECT * FROM workspaces WHERE id = ?", (ws_id,)).fetchone()
-            return dict(row), True
+            return dict(row), issue_cookie
 
     def get_workspace(self, workspace_id: str) -> dict[str, Any] | None:
         with self._conn() as conn:
@@ -286,19 +343,20 @@ class AppDB:
         plan: str | None = None,
     ) -> None:
         now = _utc_now()
+        ended_at = now if status in {"canceled", "unpaid", "incomplete_expired"} else ""
         with self._conn() as conn:
             if plan in {"shop", "agency"}:
                 quota = 2500 if plan == "agency" else 500
                 self._exec(
                     conn,
-                    "UPDATE workspaces SET subscription_status = ?, plan = ?, monthly_quota = ?, status_checked_at = ? WHERE id = ?",
-                    (status, plan, quota, now, workspace_id),
+                    "UPDATE workspaces SET subscription_status = ?, plan = ?, monthly_quota = ?, status_checked_at = ?, ended_at = CASE WHEN ended_at = '' THEN ? ELSE ended_at END WHERE id = ?",
+                    (status, plan, quota, now, ended_at, workspace_id),
                 )
             else:
                 self._exec(
                     conn,
-                    "UPDATE workspaces SET subscription_status = ?, status_checked_at = ? WHERE id = ?",
-                    (status, now, workspace_id),
+                    "UPDATE workspaces SET subscription_status = ?, status_checked_at = ?, ended_at = CASE WHEN ended_at = '' THEN ? ELSE ended_at END WHERE id = ?",
+                    (status, now, ended_at, workspace_id),
                 )
 
     def create_magic_link(self, workspace_id: str, ttl_seconds: int = 900) -> str:
@@ -311,37 +369,55 @@ class AppDB:
             )
         return raw_token
 
+    def peek_magic_link(self, raw_token: str) -> bool:
+        if not raw_token:
+            return False
+        th = _sha256(raw_token)
+        now = _utc_now()
+        with self._conn() as conn:
+            row = self._exec(
+                conn,
+                "SELECT expires_at, used_at FROM magic_links WHERE token_hash = ?",
+                (th,),
+            ).fetchone()
+            return bool(row and not row["used_at"] and row["expires_at"] >= now)
+
     def consume_magic_link(self, raw_token: str) -> str | None:
         if not raw_token:
             return None
         th = _sha256(raw_token)
         now = _utc_now()
         with self._conn() as conn:
-            row = self._exec(
+            cur = self._exec(
                 conn,
-                "SELECT workspace_id, expires_at, used_at FROM magic_links WHERE token_hash = ?",
-                (th,),
-            ).fetchone()
-            if not row:
+                "UPDATE magic_links SET used_at = ? WHERE token_hash = ? AND used_at = '' AND expires_at >= ?",
+                (now, th, now),
+            )
+            if cur.rowcount != 1:
                 return None
-            if row["used_at"] or row["expires_at"] < now:
-                return None
-            self._exec(conn, "UPDATE magic_links SET used_at = ? WHERE token_hash = ?", (now, th))
-            return str(row["workspace_id"])
+            row = self._exec(conn, "SELECT workspace_id FROM magic_links WHERE token_hash = ?", (th,)).fetchone()
+            return str(row["workspace_id"]) if row else None
 
-    def increment_workspace_usage(self, workspace_id: str, units: int = 1) -> bool:
+    def reserve_workspace_usage(self, workspace_id: str, units: int = 1) -> bool:
+        """Atomically reserve workspace monthly quota (fixes MA-1 race condition!)."""
         ws = self.get_workspace(workspace_id)
         if not ws:
             return False
-        if ws["used_this_month"] + units > ws["monthly_quota"]:
-            return False
+        with self._conn() as conn:
+            cur = self._exec(
+                conn,
+                "UPDATE workspaces SET used_this_month = used_this_month + ? WHERE id = ? AND used_this_month + ? <= monthly_quota",
+                (units, workspace_id, units),
+            )
+            return cur.rowcount == 1
+
+    def refund_workspace_usage(self, workspace_id: str, units: int = 1) -> None:
         with self._conn() as conn:
             self._exec(
                 conn,
-                "UPDATE workspaces SET used_this_month = used_this_month + ? WHERE id = ?",
-                (units, workspace_id),
+                "UPDATE workspaces SET used_this_month = CASE WHEN used_this_month >= ? THEN used_this_month - ? ELSE 0 END WHERE id = ?",
+                (units, units, workspace_id),
             )
-        return True
 
     def list_client_folders(self, workspace_id: str) -> list[dict[str, Any]]:
         with self._conn() as conn:
@@ -414,11 +490,18 @@ class AppDB:
             )
             return cur.rowcount > 0
 
-    def list_review_logs(self, workspace_id: str) -> list[dict[str, Any]]:
+    def list_review_logs(self, workspace_id: str, client_folder_id: str = "") -> list[dict[str, Any]]:
         with self._conn() as conn:
-            rows = self._exec(
-                conn,
-                "SELECT * FROM review_logs WHERE workspace_id = ? ORDER BY created_at DESC LIMIT 100",
-                (workspace_id,),
-            ).fetchall()
+            if client_folder_id:
+                rows = self._exec(
+                    conn,
+                    "SELECT * FROM review_logs WHERE workspace_id = ? AND client_folder_id = ? ORDER BY created_at DESC LIMIT 100",
+                    (workspace_id, client_folder_id),
+                ).fetchall()
+            else:
+                rows = self._exec(
+                    conn,
+                    "SELECT * FROM review_logs WHERE workspace_id = ? ORDER BY created_at DESC LIMIT 100",
+                    (workspace_id,),
+                ).fetchall()
             return [dict(r) for r in rows]

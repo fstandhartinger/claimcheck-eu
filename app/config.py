@@ -37,8 +37,8 @@ class Settings:
     max_text_chars: int = int(os.getenv("MAX_TEXT_CHARS", "12000"))
 
     sub_recheck_seconds: int = int(os.getenv("SUB_RECHECK_SECONDS", "900"))
-    terms_version: str = "CC-B2B-1.1"
-    dpa_version: str = "CC-AVV-1.1"
+    terms_version: str = "CC-B2B-1.2"
+    dpa_version: str = "CC-AVV-1.2"
 
 
 def get_settings() -> Settings:

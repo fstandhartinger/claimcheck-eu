@@ -24,8 +24,8 @@
         <div class="workspace-locked-card">
           <h2>Bestehendes Abo? Per E-Mail-Link anmelden</h2>
           <p>
-            Geben Sie die E-Mail-Adresse aus Ihrem Stripe-Checkout ein. Wir senden Ihnen einen 15 Minuten gültigen Einmal-Anmeldelink
-            für Ihren aktiven Shop- oder Agentur-Workspace (geräteübergreifend nutzbar).
+            Geben Sie die E-Mail-Adresse aus Ihrem Stripe-Checkout ein. Wir prüfen Ihr aktives Abo direkt bei Stripe und senden
+            einen 15 Minuten gültigen Einmal-Anmeldelink (auch wenn der Browser nach Zahlung geschlossen wurde).
           </p>
           <form id="magic-link-form" class="inline-form">
             <label class="field-label" for="magic-email">E-Mail-Adresse Ihres Abos</label>
@@ -48,17 +48,21 @@
         </div>
       </div>
     {% else %}
-      {% if welcome %}
+      {% if workspace.subscription_status == 'past_due' %}
+      <div class="alert-box alert-error" style="margin-bottom: 1rem;">
+        <strong>Zahlung überfällig (past_due):</strong> Neue Prüfungen sind pausiert. Bitte aktualisieren Sie Ihre Zahlungsmethode oder kündigen Sie das Abo über „Abo verwalten / kündigen“.
+      </div>
+      {% elif welcome %}
       <div class="alert-box alert-success">
         Willkommen im ClaimCheck EU Workspace ({{ workspace.plan | upper }})! Ihr Abo ist aktiv ({{ workspace.monthly_quota }} Prüfungen/Monat).
       </div>
       {% endif %}
 
       <div class="ws-summary-bar">
-        <div><strong>Plan:</strong> {{ workspace.plan | upper }}</div>
+        <div><strong>Plan:</strong> {{ workspace.plan | upper }} ({{ workspace.subscription_status }})</div>
         <div><strong>Kontingent ({{ workspace.quota_month }}):</strong> <span id="ws-quota-counter">{{ workspace.used_this_month }} / {{ workspace.monthly_quota }}</span></div>
         <div class="export-actions">
-          <a href="/api/workspace/export.csv" class="btn btn-sm btn-secondary">Protokoll-CSV laden</a>
+          <a id="ws-export-csv-link" href="/api/workspace/export.csv{% if folder_filter %}?folder={{ folder_filter }}{% endif %}" class="btn btn-sm btn-secondary">Protokoll-CSV laden</a>
           <button type="button" id="btn-billing-portal" class="btn btn-sm btn-secondary">Abo verwalten / kündigen</button>
           <button type="button" id="btn-ws-logout" class="btn btn-sm btn-secondary">Abmelden</button>
         </div>
@@ -70,8 +74,8 @@
         <form id="ws-single-form" class="inline-form">
           <div class="ws-form-row">
             <div>
-              <label class="field-label" for="ws-single-folder">Ordner</label>
-              <select id="ws-single-folder" name="client_folder_id">
+              <label class="field-label" for="ws-single-folder">Kunden-Ordner</label>
+              <select id="ws-single-folder" name="client_folder_id" class="folder-select">
                 {% for c in clients %}
                 <option value="{{ c.id }}">{{ c.client_name }}</option>
                 {% endfor %}
@@ -109,6 +113,7 @@
             <input type="text" name="domain_hint" placeholder="Domain (optional)">
             <button type="submit" class="btn btn-sm btn-primary">Ordner anlegen</button>
           </form>
+          <div id="add-client-msg" class="field-hint"></div>
           {% else %}
           <p class="field-hint" style="margin-top: 0.75rem;">
             Im Shop-Plan ist 1 Shop-Ordner enthalten. Für mehrere Kunden-Workspaces wechseln Sie über „Abo verwalten“ auf den Agentur-Plan (79 €/Mo netto).
@@ -121,7 +126,7 @@
           {% if workspace.plan == 'agency' %}
           <form id="batch-scan-form" class="inline-form">
             <label class="field-label" for="ws-client-select">Kunden-Ordner</label>
-            <select id="ws-client-select" name="client_folder_id">
+            <select id="ws-client-select" name="client_folder_id" class="folder-select">
               {% for c in clients %}
               <option value="{{ c.id }}">{{ c.client_name }}</option>
               {% endfor %}
@@ -130,7 +135,7 @@
             <textarea id="batch-input" rows="5" placeholder="SKU-101 Sneaker | 100 % klimaneutral dank Waldschutz-Kompensation.&#10;SKU-102 Karton | Versandkarton aus 85 % FSC-Mix Altpapier."></textarea>
             <button type="submit" id="batch-submit" class="btn btn-primary">Batch gegen EU-EmpCo prüfen</button>
           </form>
-          <p class="field-hint">Zero-Retention: Einzelfunde &amp; Zitate werden direkt unten angezeigt und können sofort als CSV/Markdown gesichert werden; im Protokoll werden nur Bezeichnung, Zähler und Freigabe-Status gespeichert.</p>
+          <p class="field-hint">Zero-Retention: Einzelfunde &amp; Zitate werden direkt unten angezeigt und können sofort als CSV/Markdown gesichert werden; im Protokoll werden nur Ordner, Bezeichnung, Zähler und Freigabe-Status gespeichert.</p>
           <div id="batch-output" class="batch-output"></div>
           {% else %}
           <p class="field-hint">
@@ -142,11 +147,23 @@
       </div>
 
       <div class="ws-card" style="margin-top: 1.5rem;">
-        <h3>Prüf- &amp; Freigabe-Protokoll (Zero-Retention: nur Metadaten &amp; Zähler gespeichert)</h3>
+        <div class="result-header" style="margin-bottom: 0.75rem;">
+          <h3 style="margin: 0;">Prüf- &amp; Freigabe-Protokoll (Zero-Retention: nur Metadaten &amp; Zähler)</h3>
+          <div style="min-width: 220px;">
+            <label class="sr-only" for="review-folder-filter">Nach Kunden-Ordner filtern</label>
+            <select id="review-folder-filter" class="folder-filter-select">
+              <option value="">Alle Kunden-Ordner</option>
+              {% for c in clients %}
+              <option value="{{ c.id }}" {{ 'selected' if folder_filter == c.id else '' }}>{{ c.client_name }}</option>
+              {% endfor %}
+            </select>
+          </div>
+        </div>
         <div class="table-wrap">
           <table class="compare-table" id="review-log-table">
             <thead>
               <tr>
+                <th>Kunden-Ordner</th>
                 <th>Bezeichnung</th>
                 <th>Quelle</th>
                 <th>Hochrisiko</th>
@@ -158,7 +175,8 @@
             </thead>
             <tbody id="review-log-tbody">
               {% for r in reviews %}
-              <tr>
+              <tr data-folder-id="{{ r.client_folder_id }}">
+                <td><span class="pill pill-neutral">{{ r.folder_name }}</span></td>
                 <td><strong>{{ r.item_label }}</strong></td>
                 <td>{{ r.source_kind }}</td>
                 <td>{{ r.high_risk_count }}</td>
@@ -175,7 +193,7 @@
                 <td>{{ r.updated_at }}</td>
               </tr>
               {% else %}
-              <tr class="empty-row"><td colspan="7">Noch keine Prüfungen protokolliert. Starten Sie oben eine Einzel- oder Batch-Prüfung.</td></tr>
+              <tr class="empty-row"><td colspan="8">Noch keine Prüfungen protokolliert. Starten Sie oben eine Einzel- oder Batch-Prüfung.</td></tr>
               {% endfor %}
             </tbody>
           </table>

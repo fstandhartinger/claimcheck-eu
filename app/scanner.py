@@ -17,7 +17,7 @@ from bs4 import BeautifulSoup
 from app.config import Settings
 from app.content import EMPCO_CRITERIA
 
-# Used ONLY to prioritize likely environmental claims first — NEVER to skip sentences (fixes C1!)
+# Used ONLY to prioritize likely environmental claims first — NEVER to skip sentences
 CLAIM_PRIORITY_RE = re.compile(
     r"""(?ix)
     \b(
@@ -41,12 +41,16 @@ CLAIM_PRIORITY_RE = re.compile(
 
 # Abbreviation-safe sentence splitter (German & English)
 ABBREV_PAT = re.compile(
-    r"(?:\b(?:Nr|Art|Abs|lit|bzw|ca|inkl|zzgl|MwSt|USt|Mio|Mrd|Dr|Prof|Co|St|vgl|ggf|max|min|vs)\.$|\b[a-zA-Z]\.$)",
+    r"(?:\b(?:Nr|Art|Abs|lit|bzw|ca|inkl|zzgl|MwSt|USt|Mio|Mrd|Dr|Prof|Co|St|vgl|ggf|max|min|vs)\.$|\b(?:z|u|d|i|e|B|a|h|S|v)\.$)",
     re.IGNORECASE,
+)
+GERMAN_DATE_FOLLOW_RE = re.compile(
+    r"^\s*(?:Januar|Februar|März|April|Mai|Juni|Juli|August|September|Oktober|November|Dezember)\b"
 )
 
 CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
 MAX_FETCH_BYTES = 512_000
+MAX_CHUNK_CHARS = 650
 
 
 class ScanValidationError(Exception):
@@ -99,7 +103,7 @@ def _is_public_ip(ip_str: str) -> bool:
 def validate_public_url(raw_url: str, lang: str = "de") -> tuple[str, str, str]:
     """Validate URL syntax + DNS resolution to public IPs only.
 
-    Returns (normalized_url, validated_ip, hostname). Never raises ValueError/UnicodeError.
+    Returns (normalized_url, validated_ip, ascii_punycode_host). Never raises ValueError/UnicodeError.
     """
     url = (raw_url or "").strip()
     if not url:
@@ -157,25 +161,70 @@ def validate_public_url(raw_url: str, lang: str = "de") -> tuple[str, str, str]:
     return url, validated_ip, ascii_host
 
 
-def _build_pinned_request_url(url: str, validated_ip: str) -> tuple[str, str]:
-    """Rewrite URL host to the validated IP (anti-DNS-rebinding) and return (pinned_url, host_header)."""
+def _build_pinned_request_url(url: str, validated_ip: str, ascii_host: str) -> tuple[str, str]:
+    """Rewrite URL host to the validated IP (anti-DNS-rebinding) with ASCII punycode Host header (fixes MA-2!)."""
     parsed = urlparse(url)
-    host_header = parsed.hostname or ""
-    if parsed.port:
-        host_header = f"{host_header}:{parsed.port}"
+    host_header = f"{ascii_host}:{parsed.port}" if parsed.port else ascii_host
     ip_host = f"[{validated_ip}]" if ":" in validated_ip else validated_ip
     netloc = f"{ip_host}:{parsed.port}" if parsed.port else ip_host
-    pinned = urlunparse((parsed.scheme, netloc, parsed.path or "/", parsed.params, parsed.query, ""))
+    # Encode non-ASCII path safely so httpx never fails with UnicodeEncodeError
+    path = parsed.path or "/"
+    pinned = urlunparse((parsed.scheme, netloc, path, parsed.params, parsed.query, ""))
     return pinned, host_header
+
+
+def extract_visible_text_from_html(html: str, max_chars: int = 12_000) -> tuple[str, str, bool]:
+    """Extract ALL visible text from HTML (including divs, spans, short headings) without dropping copy (fixes CR-2!).
+
+    Returns (title, extracted_text, was_truncated).
+    """
+    soup = BeautifulSoup(html, "html.parser")
+    title = (soup.title.string or "").strip() if soup.title and soup.title.string else ""
+    meta_desc = ""
+    md = soup.find("meta", attrs={"name": re.compile(r"^description$", re.I)})
+    if md and md.get("content"):
+        meta_desc = str(md["content"]).strip()
+
+    for tag in soup(["script", "style", "noscript", "svg", "iframe", "template", "nav", "footer"]):
+        tag.decompose()
+
+    raw_text = soup.get_text("\n", strip=True)
+    lines: list[str] = []
+    seen: set[str] = set()
+
+    def _add(line: str) -> None:
+        cleaned = re.sub(r"\s+", " ", line).strip()
+        if len(cleaned) < 3:
+            return
+        norm = cleaned.lower()
+        if norm in seen:
+            return
+        seen.add(norm)
+        lines.append(cleaned)
+
+    if title:
+        _add(title)
+    if meta_desc:
+        _add(meta_desc)
+    for raw_line in raw_text.splitlines():
+        _add(raw_line)
+
+    full = "\n".join(lines).strip()
+    was_truncated = len(full) > max_chars
+    return title, full[:max_chars], was_truncated
 
 
 async def fetch_url_text(
     raw_url: str,
     *,
     lang: str = "de",
+    max_chars: int = 12_000,
     transport: httpx.AsyncBaseTransport | None = None,
-) -> tuple[str, str, str]:
-    """Fetch a public shop/product URL safely with anti-DNS-rebinding IP pinning & streaming byte cap."""
+) -> tuple[str, str, str, bool]:
+    """Fetch a public shop/product URL safely with anti-DNS-rebinding IP pinning, streaming cap & total deadline.
+
+    Returns (final_url, page_title, extracted_text, was_truncated).
+    """
     current_url, validated_ip, ascii_host = validate_public_url(raw_url, lang=lang)
     base_headers = {
         "User-Agent": "ClaimCheckEU-Preflight/1.0 (+https://greenclaims.app.mintapis.com)",
@@ -187,62 +236,67 @@ async def fetch_url_text(
     content_type = ""
     encoding = "utf-8"
     raw_chunks: list[bytes] = []
+    bytes_truncated = False
 
-    async with httpx.AsyncClient(
-        timeout=httpx.Timeout(8.0, connect=4.0),
-        follow_redirects=False,
-        transport=transport,
-    ) as client:
-        for _hop in range(4):
-            req_url = current_url
-            headers = dict(base_headers)
-            extensions: dict[str, Any] = {}
-            if transport is None:
-                # Pin connection to the already-validated public IP while preserving Host + TLS SNI
-                req_url, host_hdr = _build_pinned_request_url(current_url, validated_ip)
-                headers["Host"] = host_hdr
-                if current_url.lower().startswith("https://"):
-                    extensions["sni_hostname"] = ascii_host
+    try:
+        async with asyncio.timeout(10.0):
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(8.0, connect=4.0),
+                follow_redirects=False,
+                transport=transport,
+            ) as client:
+                for _hop in range(4):
+                    req_url = current_url
+                    headers = dict(base_headers)
+                    extensions: dict[str, Any] = {}
+                    if transport is None:
+                        req_url, host_hdr = _build_pinned_request_url(current_url, validated_ip, ascii_host)
+                        headers["Host"] = host_hdr
+                        if current_url.lower().startswith("https://"):
+                            extensions["sni_hostname"] = ascii_host
 
-            try:
-                async with client.stream("GET", req_url, headers=headers, extensions=extensions) as resp:
-                    status_code = resp.status_code
-                    if status_code in {301, 302, 303, 307, 308}:
-                        loc = resp.headers.get("location", "")
-                        if not loc:
-                            break
-                        next_url = urljoin(current_url, loc)
-                        current_url, validated_ip, ascii_host = validate_public_url(next_url, lang=lang)
-                        continue
-
-                    content_type = resp.headers.get("content-type", "").lower()
-                    encoding = resp.encoding or "utf-8"
-                    if status_code >= 400:
-                        raise UrlFetchError(
-                            _msg(lang, f"Zielseite antwortete mit HTTP {status_code}.", f"Target page returned HTTP {status_code}.")
-                        )
-                    if not any(ct in content_type for ct in ("text/html", "application/xhtml", "text/plain")):
-                        raise UrlFetchError(
-                            _msg(lang, "Zielseite liefert keinen lesbaren HTML- oder Textinhalt.", "Target URL did not return readable HTML or plain text.")
-                        )
-                    total = 0
-                    async for chunk in resp.aiter_bytes(16_384):
-                        if not chunk:
+                    async with client.stream("GET", req_url, headers=headers, extensions=extensions) as resp:
+                        status_code = resp.status_code
+                        if status_code in {301, 302, 303, 307, 308}:
+                            loc = resp.headers.get("location", "")
+                            if not loc:
+                                break
+                            next_url = urljoin(current_url, loc)
+                            current_url, validated_ip, ascii_host = validate_public_url(next_url, lang=lang)
                             continue
-                        remaining = MAX_FETCH_BYTES - total
-                        if remaining <= 0:
-                            break
-                        raw_chunks.append(chunk[:remaining])
-                        total += len(raw_chunks[-1])
-                        if total >= MAX_FETCH_BYTES:
-                            break
-                    break
-            except (ScanValidationError, UrlFetchError):
-                raise
-            except httpx.TimeoutException as exc:
-                raise UrlFetchError(_msg(lang, "Zeitüberschreitung beim Abrufen der Zielseite (max. 8 Sekunden).", "Timed out while fetching target URL (max 8s).")) from exc
-            except httpx.HTTPError as exc:
-                raise UrlFetchError(_msg(lang, "Zielseite konnte nicht abgerufen werden.", "Target page could not be fetched.")) from exc
+
+                        content_type = resp.headers.get("content-type", "").lower()
+                        encoding = resp.encoding or "utf-8"
+                        if status_code >= 400:
+                            raise UrlFetchError(
+                                _msg(lang, f"Zielseite antwortete mit HTTP {status_code}.", f"Target page returned HTTP {status_code}.")
+                            )
+                        if not any(ct in content_type for ct in ("text/html", "application/xhtml", "text/plain")):
+                            raise UrlFetchError(
+                                _msg(lang, "Zielseite liefert keinen lesbaren HTML- oder Textinhalt.", "Target URL did not return readable HTML or plain text.")
+                            )
+                        total = 0
+                        async for chunk in resp.aiter_bytes(16_384):
+                            if not chunk:
+                                continue
+                            remaining = MAX_FETCH_BYTES - total
+                            if remaining <= 0:
+                                bytes_truncated = True
+                                break
+                            if len(chunk) > remaining:
+                                raw_chunks.append(chunk[:remaining])
+                                total += remaining
+                                bytes_truncated = True
+                                break
+                            raw_chunks.append(chunk)
+                            total += len(chunk)
+                        break
+    except (ScanValidationError, UrlFetchError):
+        raise
+    except (TimeoutError, httpx.TimeoutException) as exc:
+        raise UrlFetchError(_msg(lang, "Zeitüberschreitung beim Abrufen der Zielseite (max. 10 Sekunden).", "Timed out while fetching target URL (max 10s).")) from exc
+    except (httpx.HTTPError, UnicodeError, ValueError, OSError) as exc:
+        raise UrlFetchError(_msg(lang, "Zielseite konnte nicht abgerufen werden.", "Target page could not be fetched.")) from exc
 
     if not raw_chunks:
         raise UrlFetchError(_msg(lang, "Keine auswertbaren Inhalte von der Zielseite erhalten.", "No readable content received from target URL."))
@@ -250,40 +304,12 @@ async def fetch_url_text(
     html = b"".join(raw_chunks).decode(encoding, errors="replace")
 
     if "text/plain" in content_type:
-        cleaned = re.sub(r"\s+", " ", html).strip()[:12_000]
-        return current_url, urlparse(current_url).hostname or current_url, cleaned
+        full_txt = re.sub(r"\s+", " ", html).strip()
+        txt_trunc = len(full_txt) > max_chars
+        return current_url, urlparse(current_url).hostname or current_url, full_txt[:max_chars], (bytes_truncated or txt_trunc)
 
-    soup = BeautifulSoup(html, "html.parser")
-    title = (soup.title.string or "").strip() if soup.title and soup.title.string else ""
-    meta_desc = ""
-    md = soup.find("meta", attrs={"name": re.compile(r"^description$", re.I)})
-    if md and md.get("content"):
-        meta_desc = str(md["content"]).strip()
-
-    for tag in soup(["script", "style", "noscript", "svg", "iframe", "template", "nav", "footer"]):
-        tag.decompose()
-
-    blocks: list[str] = []
-    if title:
-        blocks.append(title)
-    if meta_desc:
-        blocks.append(meta_desc)
-
-    seen: set[str] = set()
-    for el in soup.find_all(["h1", "h2", "h3", "h4", "p", "li", "figcaption", "blockquote"]):
-        txt = re.sub(r"\s+", " ", el.get_text(" ", strip=True)).strip()
-        if len(txt) < 12 or len(txt) > 800:
-            continue
-        norm = txt.lower()
-        if norm in seen:
-            continue
-        seen.add(norm)
-        blocks.append(txt)
-        if sum(len(b) for b in blocks) > 11_000:
-            break
-
-    extracted = "\n".join(blocks).strip()[:12_000]
-    if len(extracted) < 20:
+    title, extracted, txt_trunc = extract_visible_text_from_html(html, max_chars=max_chars)
+    if len(extracted) < 10:
         raise UrlFetchError(
             _msg(
                 lang,
@@ -291,14 +317,43 @@ async def fetch_url_text(
                 "No readable product or marketing copy was found on the target page (e.g. JS-only app or login wall).",
             )
         )
-    return current_url, title or (urlparse(current_url).hostname or ""), extracted
+    return current_url, title or (urlparse(current_url).hostname or ""), extracted, (bytes_truncated or txt_trunc)
+
+
+def _chunk_long_segment(seg: str, abs_start: int, max_len: int = MAX_CHUNK_CHARS) -> list[tuple[str, int, int]]:
+    """Split over-long run-on segments on whitespace/punctuation boundaries so NO tail text is ever silently cut (fixes CR-2!)."""
+    if len(seg) <= max_len:
+        return [(seg, abs_start, abs_start + len(seg))]
+    chunks: list[tuple[str, int, int]] = []
+    cursor = 0
+    n = len(seg)
+    while cursor < n:
+        while cursor < n and seg[cursor].isspace():
+            cursor += 1
+        if cursor >= n:
+            break
+        end = min(n, cursor + max_len)
+        if end < n:
+            # Prefer splitting on separator or whitespace near end
+            split_at = -1
+            for sep in (" — ", " - ", "; ", ", ", " "):
+                pos = seg.rfind(sep, cursor + max_len // 2, end)
+                if pos != -1:
+                    split_at = pos + len(sep)
+                    break
+            if split_at != -1:
+                end = split_at
+        piece = seg[cursor:end].strip()
+        if piece:
+            rel_pos = seg.find(piece, cursor)
+            chunks.append((piece, abs_start + rel_pos, abs_start + rel_pos + len(piece)))
+        cursor = end
+    return chunks
 
 
 def _split_sentences_safe(text: str) -> list[tuple[str, int, int]]:
-    """Split text into sentences preserving exact character offsets without breaking German/EN abbreviations."""
+    """Split text into sentences preserving exact character offsets, abbreviation/date safe, and chunking run-ons."""
     results: list[tuple[str, int, int]] = []
-    n = len(text)
-    line_start = 0
 
     for line_match in re.finditer(r"[^\n]+", text):
         line = line_match.group(0)
@@ -310,15 +365,18 @@ def _split_sentences_safe(text: str) -> list[tuple[str, int, int]]:
             ch = line[i]
             if ch in ".!?" and (i + 1 == L or line[i + 1].isspace()):
                 cand = line[seg_start : i + 1]
-                # Check if ending in abbreviation like "Nr.", "z. B.", "ca."
-                if ch == "." and ABBREV_PAT.search(cand):
+                rest = line[i + 1 :]
+                # Don't split on abbreviations (Nr., z. B., ca.) or German dates (27. September)
+                if ch == "." and (
+                    ABBREV_PAT.search(cand)
+                    or (re.search(r"\b\d{1,2}\.$", cand) and GERMAN_DATE_FOLLOW_RE.match(rest))
+                ):
                     i += 1
                     continue
                 seg = cand.strip()
-                if len(seg) >= 8:
+                if len(seg) >= 3:
                     local_pos = line.find(seg, seg_start)
-                    abs_start = base_off + local_pos
-                    results.append((seg[:700], abs_start, abs_start + len(seg)))
+                    results.extend(_chunk_long_segment(seg, base_off + local_pos))
                 i += 1
                 while i < L and line[i].isspace():
                     i += 1
@@ -326,20 +384,17 @@ def _split_sentences_safe(text: str) -> list[tuple[str, int, int]]:
                 continue
             i += 1
         tail = line[seg_start:].strip()
-        if len(tail) >= 8:
+        if len(tail) >= 3:
             local_pos = line.find(tail, seg_start)
-            abs_start = base_off + local_pos
-            results.append((tail[:700], abs_start, abs_start + len(tail)))
-        line_start = line_match.end()
-    _ = line_start
+            results.extend(_chunk_long_segment(tail, base_off + local_pos))
     return results
 
 
 def segment_candidate_claims(text: str, max_claims: int = 12) -> tuple[list[ClaimSpan], int]:
-    """Split text into ALL deduplicated sentences (no keyword blind spots!).
+    """Split text into ALL deduplicated sentences/chunks (no keyword blind spots, no silent 700-char drop!).
 
-    Keyword-triggered sentences are prioritized first when a long document exceeds max_claims,
-    while preserving reading order for display. Returns (selected_spans, total_unique_sentences).
+    Keyword-triggered segments are prioritized first when a long document exceeds max_claims,
+    while preserving reading order for display. Returns (selected_spans, total_unique_segments).
     """
     cleaned = text.strip()
     if not cleaned:
@@ -347,8 +402,9 @@ def segment_candidate_claims(text: str, max_claims: int = 12) -> tuple[list[Clai
 
     raw_sents = _split_sentences_safe(cleaned)
     if not raw_sents:
-        span = ClaimSpan(text=cleaned[:700], start=0, end=len(cleaned), trigger_hit=bool(CLAIM_PRIORITY_RE.search(cleaned)))
-        return [span], 1
+        chunks = _chunk_long_segment(cleaned, 0)
+        spans = [ClaimSpan(text=c, start=s, end=e, trigger_hit=bool(CLAIM_PRIORITY_RE.search(c))) for c, s, e in chunks]
+        return spans[:max_claims], len(spans)
 
     unique: list[ClaimSpan] = []
     seen_norm: set[str] = set()
@@ -363,7 +419,6 @@ def segment_candidate_claims(text: str, max_claims: int = 12) -> tuple[list[Clai
     if total <= max_claims:
         return unique, total
 
-    # Select triggered sentences first, then remaining sentences in order up to max_claims
     triggered = [s for s in unique if s.trigger_hit]
     others = [s for s in unique if not s.trigger_hit]
     chosen = (triggered + others)[:max_claims]
@@ -618,9 +673,9 @@ def build_exports(report: dict[str, Any], lang: str) -> tuple[str, str]:
 
     cov = report.get("coverage") or {}
     cov_line = (
-        f"{cov.get('checked', 0)} of {cov.get('total', 0)} sentences checked"
+        f"{cov.get('checked', 0)} of {cov.get('total', 0)} segments checked{' (partial)' if not cov.get('complete') else ' (complete)'}"
         if is_en
-        else f"{cov.get('checked', 0)} von {cov.get('total', 0)} Sätzen geprüft"
+        else f"{cov.get('checked', 0)} von {cov.get('total', 0)} Abschnitten geprüft{' (Teilprüfung)' if not cov.get('complete') else ' (vollständig)'}"
     )
     lines = [
         f"# ClaimCheck EU — {'EU Directive 2024/825 (EmpCo) Preflight Checklist' if is_en else 'EU-EmpCo (2024/825) Vorprüf-Protokoll'}",
@@ -656,11 +711,14 @@ async def run_empco_scan(
     """Execute end-to-end EU-EmpCo preflight scan against live reax-1.5 EU-TEE."""
     t_start = time.perf_counter()
     source_meta: dict[str, str] = {"mode": mode}
+    source_truncated = False
 
     if mode == "url":
         if not url:
             raise ScanValidationError(_msg(lang, "Bitte eine Shop- oder Produkt-URL eingeben.", "Please enter a shop or product URL."))
-        final_url, page_title, analyzed_text = await fetch_url_text(url, lang=lang, transport=fetch_transport)
+        final_url, page_title, analyzed_text, source_truncated = await fetch_url_text(
+            url, lang=lang, max_chars=settings.max_text_chars, transport=fetch_transport
+        )
         source_meta["url"] = final_url
         source_meta["title"] = page_title
     elif mode == "text":
@@ -673,8 +731,15 @@ async def run_empco_scan(
                     "Please enter at least 12 characters of product or ad copy.",
                 )
             )
+        # Reject over-length text with HTTP 400 instead of silently truncating (fixes CR-2!)
         if len(analyzed_text) > settings.max_text_chars:
-            analyzed_text = analyzed_text[: settings.max_text_chars]
+            raise ScanValidationError(
+                _msg(
+                    lang,
+                    f"Der Text überschreitet das Limit von {settings.max_text_chars:,} Zeichen (aktuell {len(analyzed_text):,}). Bitte in zwei Prüfungen aufteilen.".replace(",", "."),
+                    f"Text exceeds the {settings.max_text_chars:,} character limit (received {len(analyzed_text):,}). Please split into two scans.",
+                )
+            )
     else:
         raise ScanValidationError(_msg(lang, "Ungültiger Scan-Modus (erlaubt: text oder url).", "Invalid scan mode (allowed: text or url)."))
 
@@ -692,7 +757,6 @@ async def run_empco_scan(
 
         raw_results = await asyncio.gather(*[_eval(c) for c in candidates])
 
-    # Keep reading order for #1..#N indices so highlight badges always read left-to-right!
     raw_results.sort(key=lambda r: r["start"])
     findings = [_enrich_finding(r, lang, i + 1) for i, r in enumerate(raw_results)]
 
@@ -702,7 +766,7 @@ async def run_empco_scan(
         "low_risk": sum(1 for f in findings if f["risk_level"] == "low_risk"),
         "total": len(findings),
     }
-    complete = len(findings) >= total_sentences
+    complete = (len(findings) >= total_sentences) and (not source_truncated)
 
     if counts["high_risk"] > 0:
         overall_level = "high_risk"
@@ -713,9 +777,9 @@ async def run_empco_scan(
     elif not complete:
         overall_level = "evidence_needed"
         overall_label = (
-            f"Partial Check ({len(findings)} of {total_sentences} sentences): no risks in checked portion"
+            f"Partial Check ({len(findings)} of {total_sentences} segments): no risks in checked portion"
             if lang == "en"
-            else f"Teilprüfung ({len(findings)} von {total_sentences} Sätzen): keine Signale im geprüften Teil"
+            else f"Teilprüfung ({len(findings)} von {total_sentences} Abschnitten): keine Signale im geprüften Teil"
         )
     else:
         overall_level = "low_risk"
@@ -733,6 +797,7 @@ async def run_empco_scan(
             "checked": len(findings),
             "total": total_sentences,
             "complete": complete,
+            "truncated": source_truncated,
         },
         "overall": {
             "level": overall_level,

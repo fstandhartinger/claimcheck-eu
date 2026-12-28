@@ -7,13 +7,14 @@ import io
 import json
 import logging
 import time
+import uuid
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import httpx
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import FastAPI, Form, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -40,8 +41,10 @@ from app.scanner import (
     run_empco_scan,
 )
 
-# Structured metadata-only logger: NEVER log user copy, URLs with queries, or raw IPs
+# Structured metadata-only logger: NEVER log user copy, scanned URLs with query strings, or raw IPs
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
 logger = logging.getLogger("claimcheck")
 
 APP_DIR = Path(__file__).resolve().parent
@@ -49,38 +52,59 @@ TEMPLATES = Jinja2Templates(directory=str(APP_DIR / "templates"))
 
 
 class FreeRateLimiter:
-    """In-memory salted-hash sliding window limiter (no raw IPs stored)."""
+    """In-memory salted-hash sliding window limiter with atomic reserve/refund (fixes MA-1!)."""
 
     def __init__(self, salt: str, text_limit: int, url_limit: int, window_seconds: int) -> None:
         self.salt = salt
         self.text_limit = text_limit
         self.url_limit = url_limit
         self.window_seconds = window_seconds
-        self._buckets: dict[str, list[float]] = defaultdict(list)
+        # Stores list of (timestamp, reservation_id)
+        self._buckets: dict[str, list[tuple[float, str]]] = defaultdict(list)
+        self._last_purge: float = time.time()
 
     def _key(self, ip: str, mode: str) -> str:
         digest = hmac.new(self.salt.encode(), f"{mode}:{ip}".encode(), hashlib.sha256).hexdigest()[:24]
         return f"{mode}:{digest}"
 
-    def check_allowed(self, ip: str, mode: str) -> tuple[bool, int, int]:
-        now = time.time()
-        limit = self.url_limit if mode == "url" else self.text_limit
-        k = self._key(ip, mode)
+    def _maybe_purge(self, now: float) -> None:
+        if now - self._last_purge < 300:
+            return
+        self._last_purge = now
         cutoff = now - self.window_seconds
-        recent = [ts for ts in self._buckets[k] if ts > cutoff]
+        dead = []
+        for k, entries in self._buckets.items():
+            kept = [e for e in entries if e[0] > cutoff]
+            if kept:
+                self._buckets[k] = kept
+            else:
+                dead.append(k)
+        for k in dead:
+            self._buckets.pop(k, None)
+
+    def reserve(self, ip: str, mode: str, custom_limit: int | None = None, custom_window: int | None = None) -> tuple[bool, str, int]:
+        """Atomically reserve one slot BEFORE any await. Returns (allowed, token, retry_after)."""
+        now = time.time()
+        self._maybe_purge(now)
+        window = custom_window if custom_window is not None else self.window_seconds
+        limit = custom_limit if custom_limit is not None else (self.url_limit if mode == "url" else self.text_limit)
+        k = self._key(ip, mode)
+        cutoff = now - window
+        recent = [e for e in self._buckets[k] if e[0] > cutoff]
         self._buckets[k] = recent
         if len(recent) >= limit:
-            retry_after = max(60, int(recent[0] + self.window_seconds - now))
-            return False, 0, retry_after
-        return True, max(0, limit - len(recent)), 0
-
-    def consume(self, ip: str, mode: str) -> None:
-        now = time.time()
-        k = self._key(ip, mode)
-        cutoff = now - self.window_seconds
-        recent = [ts for ts in self._buckets[k] if ts > cutoff]
-        recent.append(now)
+            retry_after = max(60, int(recent[0][0] + window - now))
+            return False, "", retry_after
+        tok = uuid.uuid4().hex[:12]
+        recent.append((now, tok))
         self._buckets[k] = recent
+        return True, tok, 0
+
+    def refund(self, ip: str, mode: str, tok: str) -> None:
+        if not tok:
+            return
+        k = self._key(ip, mode)
+        self._buckets[k] = [e for e in self._buckets.get(k, []) if e[1] != tok]
 
     def remaining(self, ip: str) -> dict[str, int]:
         now = time.time()
@@ -88,7 +112,7 @@ class FreeRateLimiter:
         out = {}
         for mode, lim in (("text", self.text_limit), ("url", self.url_limit)):
             k = self._key(ip, mode)
-            recent = [ts for ts in self._buckets[k] if ts > cutoff]
+            recent = [e for e in self._buckets[k] if e[0] > cutoff]
             self._buckets[k] = recent
             out[mode] = max(0, lim - len(recent))
         return out
@@ -96,7 +120,7 @@ class FreeRateLimiter:
 
 class ScanRequest(BaseModel):
     mode: str = Field(default="text", pattern="^(text|url)$")
-    text: str | None = Field(default=None, max_length=15000)
+    text: str | None = Field(default=None)
     url: str | None = Field(default=None, max_length=1000)
     lang: str = Field(default="de", pattern="^(de|en)$")
     client_folder_id: str | None = Field(default=None, max_length=64)
@@ -134,7 +158,7 @@ class ReviewStatusUpdate(BaseModel):
 
 class BatchScanItem(BaseModel):
     label: str = Field(min_length=1, max_length=100)
-    text: str = Field(min_length=12, max_length=8000)
+    text: str = Field(min_length=12, max_length=12000)
 
 
 class BatchScanRequest(BaseModel):
@@ -235,7 +259,78 @@ def create_app(
             return TEMPLATES.TemplateResponse(request, "404.html", ctx, status_code=404)
         return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
 
-    async def _verify_active_workspace(request: Request) -> dict[str, Any] | None:
+    def _plan_from_subscription(sub: dict[str, Any]) -> str | None:
+        items = (sub.get("items") or {}).get("data") or []
+        for it in items:
+            pid = (it.get("price") or {}).get("id") or ""
+            if pid == cfg.stripe_price_agency:
+                return "agency"
+            if pid == cfg.stripe_price_shop:
+                return "shop"
+        return None
+
+    async def _fetch_stripe_subscription(sub_id: str) -> dict[str, Any] | None:
+        if not sub_id or not cfg.stripe_secret_key:
+            return None
+        try:
+            async with httpx.AsyncClient(timeout=12.0, transport=stripe_transport) as client:
+                r = await client.get(
+                    f"https://api.stripe.com/v1/subscriptions/{sub_id}",
+                    auth=(cfg.stripe_secret_key, ""),
+                )
+            if r.status_code == 200:
+                return r.json()
+        except httpx.HTTPError:
+            logger.warning("stripe_sub_fetch_error")
+        return None
+
+    async def _lookup_stripe_workspace_by_email(email: str) -> dict[str, Any] | None:
+        """Fallback lookup in Stripe for buyers who paid without returning to /checkout/success (fixes MA-3!)."""
+        if not cfg.stripe_secret_key or not email:
+            return None
+        try:
+            async with httpx.AsyncClient(timeout=15.0, transport=stripe_transport) as client:
+                rc = await client.get(
+                    "https://api.stripe.com/v1/customers",
+                    params={"email": email, "limit": "5"},
+                    auth=(cfg.stripe_secret_key, ""),
+                )
+                if rc.status_code != 200:
+                    return None
+                customers = rc.json().get("data") or []
+                for cust in customers:
+                    cid = cust.get("id", "")
+                    if not cid:
+                        continue
+                    rs = await client.get(
+                        "https://api.stripe.com/v1/subscriptions",
+                        params={"customer": cid, "status": "all", "limit": "10"},
+                        auth=(cfg.stripe_secret_key, ""),
+                    )
+                    if rs.status_code != 200:
+                        continue
+                    for sub in rs.json().get("data") or []:
+                        status = str(sub.get("status") or "")
+                        if status not in {"active", "trialing", "past_due"}:
+                            continue
+                        plan = _plan_from_subscription(sub)
+                        if not plan:
+                            continue
+                        ws, _ = db.upsert_workspace_from_subscription(
+                            stripe_session_id=f"sub_sync_{sub['id']}",
+                            plan=plan,
+                            stripe_customer_id=cid,
+                            stripe_subscription_id=sub["id"],
+                            customer_email=email,
+                            subscription_status=status,
+                            issue_cookie=False,
+                        )
+                        return ws
+        except httpx.HTTPError:
+            logger.warning("stripe_email_lookup_error")
+        return None
+
+    async def _verify_workspace(request: Request, *, allow_past_due: bool = False) -> dict[str, Any] | None:
         raw_cookie = request.cookies.get("cc_ws", "")
         if not raw_cookie:
             return None
@@ -251,28 +346,24 @@ def create_app(
         if not ws:
             return None
 
-        # Periodic live Stripe subscription re-verification (fixes C3: canceled/past_due revoked!)
-        sub_id = ws.get("stripe_subscription_id", "")
-        if sub_id and cfg.stripe_secret_key and _iso_age_seconds(ws.get("status_checked_at", "")) >= cfg.sub_recheck_seconds:
-            try:
-                async with httpx.AsyncClient(timeout=12.0, transport=stripe_transport) as client:
-                    r = await client.get(
-                        f"https://api.stripe.com/v1/subscriptions/{sub_id}",
-                        auth=(cfg.stripe_secret_key, ""),
-                    )
-                if r.status_code == 200:
-                    sub = r.json()
-                    new_status = str(sub.get("status") or "canceled")
-                    # Detect plan upgrades/downgrades via price ID
-                    items = ((sub.get("items") or {}).get("data") or [])
-                    price_id = ((items[0].get("price") or {}).get("id") if items else "") or ""
-                    new_plan = "agency" if price_id == cfg.stripe_price_agency else ("shop" if price_id == cfg.stripe_price_shop else None)
-                    db.update_workspace_subscription(ws["id"], status=new_status, plan=new_plan)
-                    ws = db.get_workspace(ws["id"]) or ws
-            except httpx.HTTPError:
-                logger.warning("stripe_sub_recheck_network_error")
+        # CR-1: A workspace without a Stripe subscription ID is NEVER active
+        sub_id = str(ws.get("stripe_subscription_id") or "").strip()
+        if not sub_id:
+            return None
 
-        if ws.get("subscription_status") not in {"active", "trialing"}:
+        # Periodic live Stripe subscription re-verification
+        if cfg.stripe_secret_key and _iso_age_seconds(ws.get("status_checked_at", "")) >= cfg.sub_recheck_seconds:
+            sub = await _fetch_stripe_subscription(sub_id)
+            if sub:
+                new_status = str(sub.get("status") or "canceled")
+                new_plan = _plan_from_subscription(sub)
+                if not new_plan:
+                    new_status = "canceled"
+                db.update_workspace_subscription(ws["id"], status=new_status, plan=new_plan)
+                ws = db.get_workspace(ws["id"]) or ws
+
+        allowed_statuses = {"active", "trialing", "past_due"} if allow_past_due else {"active", "trialing"}
+        if ws.get("subscription_status") not in allowed_statuses:
             return None
         return ws
 
@@ -298,7 +389,6 @@ def create_app(
         workspace: dict[str, Any] | None,
     ) -> dict[str, Any]:
         canonical = f"{cfg.base_url}{path if path != '/' else '/'}"
-        # Reciprocal hreflang ONLY between the true DE/EN pair (/ <-> /eu-green-claims-checker)
         has_hreflang = path in {"/", "/eu-green-claims-checker"}
 
         json_ld_app = {
@@ -431,7 +521,7 @@ def create_app(
 
     @app.api_route("/", methods=["GET", "HEAD"], response_class=HTMLResponse)
     async def home(request: Request) -> HTMLResponse:
-        ws = await _verify_active_workspace(request)
+        ws = await _verify_workspace(request)
         ctx = _common_ctx(
             request,
             lang="de",
@@ -448,7 +538,7 @@ def create_app(
         return TEMPLATES.TemplateResponse(request, "home.html", ctx)
 
     async def _render_seo_page(request: Request, route_path: str) -> HTMLResponse:
-        ws = await _verify_active_workspace(request)
+        ws = await _verify_workspace(request)
         page = SEO_PAGES[route_path]
         ctx = _common_ctx(
             request,
@@ -484,7 +574,7 @@ def create_app(
 
     @app.api_route("/impressum", methods=["GET", "HEAD"], response_class=HTMLResponse)
     async def legal_impressum(request: Request) -> HTMLResponse:
-        ws = await _verify_active_workspace(request)
+        ws = await _verify_workspace(request)
         ctx = _common_ctx(
             request,
             lang="de",
@@ -499,7 +589,7 @@ def create_app(
 
     @app.api_route("/datenschutz", methods=["GET", "HEAD"], response_class=HTMLResponse)
     async def legal_datenschutz(request: Request) -> HTMLResponse:
-        ws = await _verify_active_workspace(request)
+        ws = await _verify_workspace(request)
         ctx = _common_ctx(
             request,
             lang="de",
@@ -514,24 +604,31 @@ def create_app(
 
     @app.api_route("/agb", methods=["GET", "HEAD"], response_class=HTMLResponse)
     async def legal_agb(request: Request) -> HTMLResponse:
-        ws = await _verify_active_workspace(request)
+        ws = await _verify_workspace(request)
         ctx = _common_ctx(
             request,
             lang="de",
             path="/agb",
             title="B2B-AGB & AVV (Art. 28 DSGVO) | ClaimCheck EU",
-            description="Geschäftsbedingungen (B2B) und Auftragsverarbeitungsvereinbarung (AVV nach Art. 28 DSGVO) für ClaimCheck EU.",
+            description="Geschäftsbedingungen (B2B) und vollständige Auftragsverarbeitungsvereinbarung (AVV nach Art. 28 DSGVO) für ClaimCheck EU.",
             faqs=[],
             workspace=ws,
         )
         ctx["legal_kind"] = "agb"
         return TEMPLATES.TemplateResponse(request, "legal.html", ctx)
 
-    # ---------- Paid Workspace & Magic-Link Login ----------
+    # ---------- Paid Workspace & Magic-Link Login (fixes CR-1, MA-3, MA-4) ----------
 
     @app.api_route("/workspace", methods=["GET", "HEAD"], response_class=HTMLResponse)
     async def workspace_page(request: Request) -> HTMLResponse:
-        ws = await _verify_active_workspace(request)
+        ws = await _verify_workspace(request, allow_past_due=True)
+        folder_filter = (request.query_params.get("folder") or "").strip()
+        clients = db.list_client_folders(ws["id"]) if ws else []
+        folder_map = {c["id"]: c["client_name"] for c in clients}
+        reviews = db.list_review_logs(ws["id"], client_folder_id=folder_filter) if ws else []
+        for r in reviews:
+            r["folder_name"] = folder_map.get(r.get("client_folder_id", ""), "Standard-Shop")
+
         ctx = _common_ctx(
             request,
             lang="de",
@@ -541,20 +638,39 @@ def create_app(
             faqs=[],
             workspace=ws,
         )
-        ctx["clients"] = db.list_client_folders(ws["id"]) if ws else []
-        ctx["reviews"] = db.list_review_logs(ws["id"]) if ws else []
+        ctx["clients"] = clients
+        ctx["folder_map"] = folder_map
+        ctx["folder_filter"] = folder_filter
+        ctx["reviews"] = reviews
         ctx["welcome"] = request.query_params.get("welcome") == "1"
         ctx["login_hint"] = request.query_params.get("login") == "1"
         ctx["link_expired"] = request.query_params.get("expired") == "1"
         return TEMPLATES.TemplateResponse(request, "workspace.html", ctx)
 
-    @app.get("/workspace/login")
-    async def workspace_consume_magic_link(request: Request, token: str = "") -> Response:
-        ws_id = db.consume_magic_link(token)
+    @app.get("/workspace/login", response_class=HTMLResponse)
+    async def workspace_magic_link_confirm_page(request: Request, token: str = "") -> Response:
+        """Render a 1-click POST confirmation page so email link-scanners cannot consume one-time tokens on GET."""
+        if not token or not db.peek_magic_link(token):
+            return RedirectResponse("/workspace?expired=1", status_code=302)
+        ctx = _common_ctx(
+            request,
+            lang="de",
+            path="/workspace/login",
+            title="Anmeldung bestätigen | ClaimCheck EU",
+            description="Einmal-Anmeldelink für Ihren ClaimCheck EU Workspace bestätigen.",
+            faqs=[],
+            workspace=None,
+        )
+        ctx["token"] = token
+        return TEMPLATES.TemplateResponse(request, "login_confirm.html", ctx)
+
+    @app.post("/workspace/login")
+    async def workspace_consume_magic_link(request: Request, token: str = Form("")) -> Response:
+        ws_id = db.consume_magic_link(token.strip())
         if not ws_id:
             return RedirectResponse("/workspace?expired=1", status_code=302)
         ws = db.get_workspace(ws_id)
-        if not ws or ws.get("subscription_status") not in {"active", "trialing"}:
+        if not ws or not ws.get("stripe_subscription_id") or ws.get("subscription_status") not in {"active", "trialing", "past_due"}:
             return RedirectResponse("/workspace?expired=1", status_code=302)
         resp = RedirectResponse("/workspace", status_code=302)
         _set_ws_cookie(resp, request, ws)
@@ -564,31 +680,51 @@ def create_app(
     async def workspace_request_magic_link(request: Request, body: MagicLinkRequest) -> JSONResponse:
         email = body.email.strip().lower()
         is_en = body.lang == "en"
-        # Generic response prevents email enumeration
+        ip = _client_ip(request)
+
+        # Rate-limit magic-link requests: max 3 per 15 min per IP and per email
+        ok_ip, _t1, retry_ip = limiter.reserve(ip, "ml_ip", custom_limit=3, custom_window=900)
+        ok_em, _t2, retry_em = limiter.reserve(email, "ml_email", custom_limit=3, custom_window=900)
+        if not ok_ip or not ok_em:
+            ra = max(retry_ip, retry_em, 60)
+            return JSONResponse(
+                status_code=429,
+                headers={"Retry-After": str(ra)},
+                content={
+                    "error": (
+                        "Too many sign-in link requests. Please wait a few minutes."
+                        if is_en
+                        else "Zu viele Anfragen für Anmeldelinks. Bitte einige Minuten warten."
+                    )
+                },
+            )
+
         generic_ok = (
             "If an active ClaimCheck EU subscription exists for this address, a one-time sign-in link (valid 15 min) has been sent."
             if is_en
             else "Falls für diese E-Mail-Adresse ein aktives ClaimCheck-EU-Abo besteht, wurde ein Einmal-Anmeldelink (15 Min. gültig) versendet."
         )
+
         ws = db.find_workspace_by_email(email)
-        if not ws or ws.get("subscription_status") not in {"active", "trialing"}:
+        if not ws:
+            # MA-3 fallback: buyer paid (or used Klarna) without landing on /checkout/success -> recover from Stripe!
+            ws = await _lookup_stripe_workspace_by_email(email)
+
+        if not ws or not ws.get("stripe_subscription_id"):
             return JSONResponse({"ok": True, "message": generic_ok})
 
-        # Verify current Stripe subscription status before mailing a login link
-        if ws.get("stripe_subscription_id") and cfg.stripe_secret_key:
-            try:
-                async with httpx.AsyncClient(timeout=12.0, transport=stripe_transport) as client:
-                    r = await client.get(
-                        f"https://api.stripe.com/v1/subscriptions/{ws['stripe_subscription_id']}",
-                        auth=(cfg.stripe_secret_key, ""),
-                    )
-                if r.status_code == 200:
-                    st = str(r.json().get("status") or "canceled")
-                    db.update_workspace_subscription(ws["id"], status=st)
-                    if st not in {"active", "trialing"}:
-                        return JSONResponse({"ok": True, "message": generic_ok})
-            except httpx.HTTPError:
-                pass
+        # Verify live Stripe status (allow active, trialing, AND past_due so user can update card / cancel in portal)
+        sub = await _fetch_stripe_subscription(ws["stripe_subscription_id"])
+        if sub:
+            st = str(sub.get("status") or "canceled")
+            plan = _plan_from_subscription(sub)
+            if not plan:
+                st = "canceled"
+            db.update_workspace_subscription(ws["id"], status=st, plan=plan)
+            ws = db.get_workspace(ws["id"]) or ws
+
+        if ws.get("subscription_status") not in {"active", "trialing", "past_due"}:
+            return JSONResponse({"ok": True, "message": generic_ok})
 
         token = db.create_magic_link(ws["id"], ttl_seconds=900)
         login_url = f"{cfg.base_url}/workspace/login?token={token}"
@@ -596,7 +732,7 @@ def create_app(
         if cfg.resend_api_key:
             try:
                 async with httpx.AsyncClient(timeout=15.0, transport=mail_transport) as client:
-                    await client.post(
+                    rm = await client.post(
                         "https://api.resend.com/emails",
                         headers={
                             "Authorization": f"Bearer {cfg.resend_api_key}",
@@ -614,8 +750,10 @@ def create_app(
                             ),
                         },
                     )
+                    if rm.status_code >= 400:
+                        logger.error("magic_link_mail_rejected status=%d", rm.status_code)
             except httpx.HTTPError:
-                logger.warning("magic_link_mail_failed")
+                logger.warning("magic_link_mail_network_error")
 
         return JSONResponse({"ok": True, "message": generic_ok})
 
@@ -627,7 +765,8 @@ def create_app(
 
     @app.post("/api/workspace/billing-portal")
     async def workspace_billing_portal(request: Request) -> JSONResponse:
-        ws = await _verify_active_workspace(request)
+        # Allow past_due subscribers to open Stripe Portal to update payment method or cancel!
+        ws = await _verify_workspace(request, allow_past_due=True)
         if not ws or not ws.get("stripe_customer_id"):
             raise HTTPException(status_code=401, detail="Aktives Abo erforderlich.")
         if not cfg.stripe_secret_key:
@@ -650,19 +789,20 @@ def create_app(
             raise HTTPException(status_code=502, detail="Stripe-Kundenportal konnte kurzzeitig nicht geöffnet werden.")
         return JSONResponse({"portal_url": resp.json()["url"]})
 
-    # ---------- API: Live EmpCo Scanner ----------
+    # ---------- API: Live EmpCo Scanner (atomic reserve + refund fixes MA-1 & M4!) ----------
 
     @app.post("/api/scan")
     async def api_scan(request: Request, body: ScanRequest) -> JSONResponse:
-        ws = await _verify_active_workspace(request)
+        ws = await _verify_workspace(request)
         ip = _client_ip(request)
         is_en = body.lang == "en"
 
-        remaining_after: dict[str, int] | None = None
         max_claims = cfg.max_claims_free
+        free_tok = ""
+        ws_reserved = False
 
         if ws:
-            if ws["used_this_month"] + 1 > ws["monthly_quota"]:
+            if not db.reserve_workspace_usage(ws["id"], 1):
                 return JSONResponse(
                     status_code=429,
                     content={
@@ -674,9 +814,10 @@ def create_app(
                         "code": "workspace_quota_exceeded",
                     },
                 )
+            ws_reserved = True
             max_claims = cfg.max_claims_paid
         else:
-            allowed, _rem, retry_after = limiter.check_allowed(ip, body.mode)
+            allowed, free_tok, retry_after = limiter.reserve(ip, body.mode)
             if not allowed:
                 msg = (
                     f"Free daily quota reached ({cfg.free_text_limit} text checks & {cfg.free_url_limit} URL scan per 24h without login). Continue right away with Shop (€29/mo net) or Agency (€79/mo net)."
@@ -694,6 +835,12 @@ def create_app(
                     },
                 )
 
+        def _refund() -> None:
+            if ws and ws_reserved:
+                db.refund_workspace_usage(ws["id"], 1)
+            elif free_tok:
+                limiter.refund(ip, body.mode, free_tok)
+
         try:
             report = await run_empco_scan(
                 settings=cfg,
@@ -706,20 +853,27 @@ def create_app(
                 fetch_transport=fetch_transport,
             )
         except ScanValidationError as exc:
+            _refund()
             return JSONResponse(status_code=400, content={"error": str(exc), "code": "validation_error"})
         except UrlFetchError as exc:
+            _refund()
             return JSONResponse(status_code=422, content={"error": str(exc), "code": "url_fetch_error"})
         except UpstreamUnavailableError as exc:
+            _refund()
             logger.warning("scan_upstream_unavailable mode=%s status=%s", body.mode, exc.status_code)
             return JSONResponse(status_code=exc.status_code, content={"error": str(exc), "code": "upstream_unavailable"})
+        except Exception:
+            _refund()
+            logger.exception("scan_unexpected_error mode=%s", body.mode)
+            return JSONResponse(
+                status_code=500,
+                content={"error": "Scan could not be completed." if is_en else "Prüfung konnte nicht abgeschlossen werden.", "code": "internal_error"},
+            )
 
-        # Consume quota ONLY after a successful real scan (fixes M4!)
         if ws:
-            db.increment_workspace_usage(ws["id"], 1)
-            folder_id = body.client_folder_id or ""
-            if not folder_id:
-                folders = db.list_client_folders(ws["id"])
-                folder_id = folders[0]["id"] if folders else ""
+            folders = db.list_client_folders(ws["id"])
+            folder_map = {c["id"]: c["client_name"] for c in folders}
+            folder_id = body.client_folder_id if (body.client_folder_id in folder_map) else (folders[0]["id"] if folders else "")
             label = (body.item_label or "").strip() or report["source"].get("title") or ("URL-Prüfung" if body.mode == "url" else "Einzeltext-Prüfung")
             log_row = db.add_review_log(
                 workspace_id=ws["id"],
@@ -731,25 +885,26 @@ def create_app(
                 low_risk=report["counts"]["low_risk"],
             )
             report["review_log_id"] = log_row["id"]
-        else:
-            limiter.consume(ip, body.mode)
-            remaining_after = limiter.remaining(ip)
+            report["folder_id"] = folder_id
+            report["folder_name"] = folder_map.get(folder_id, "Standard-Shop")
+            report["updated_at"] = log_row["updated_at"]
 
         logger.info(
-            "scan_completed mode=%s lang=%s claims=%d/%d high=%d ev=%d low=%d latency_ms=%d",
+            "scan_completed mode=%s lang=%s claims=%d/%d complete=%s high=%d ev=%d low=%d latency_ms=%d",
             body.mode,
             body.lang,
             report["coverage"]["checked"],
             report["coverage"]["total"],
+            report["coverage"]["complete"],
             report["counts"]["high_risk"],
             report["counts"]["evidence_needed"],
             report["counts"]["low_risk"],
             report["engine"]["total_latency_ms"],
         )
 
-        if remaining_after is not None:
-            report["free_remaining"] = remaining_after
-        if ws:
+        if not ws:
+            report["free_remaining"] = limiter.remaining(ip)
+        else:
             ws_fresh = db.get_workspace(ws["id"])
             if ws_fresh:
                 report["workspace_usage"] = {
@@ -759,7 +914,7 @@ def create_app(
                 }
         return JSONResponse(status_code=200, content=report)
 
-    # ---------- API: Stripe Checkout (Live B2B Subscriptions) ----------
+    # ---------- API: Stripe Checkout (strict CR-1 verification!) ----------
 
     @app.post("/api/checkout")
     async def api_checkout(request: Request, body: CheckoutRequest) -> JSONResponse:
@@ -833,8 +988,6 @@ def create_app(
 
         session = resp.json()
         db.update_acceptance_session(acc_id, session.get("id", ""))
-        if not _is_internal_traffic(request):
-            db.record_funnel_event("checkout_created", "/", body.lang, body.plan)
 
         return JSONResponse(
             {
@@ -858,43 +1011,59 @@ def create_app(
             return RedirectResponse("/#pricing", status_code=302)
 
         sess = resp.json()
+        meta = sess.get("metadata") or {}
+
+        # CR-1: Strict validation — reject foreign sessions, one-offs, setup sessions, or unverified acceptances!
+        if sess.get("mode") != "subscription":
+            return RedirectResponse("/#pricing", status_code=302)
+        if meta.get("app") != "claimcheck-eu":
+            return RedirectResponse("/#pricing", status_code=302)
         if sess.get("payment_status") not in {"paid", "no_payment_required"}:
             return RedirectResponse("/#pricing", status_code=302)
 
-        plan = (sess.get("metadata") or {}).get("plan", "shop")
-        if plan not in {"shop", "agency"}:
-            plan = "shop"
+        acc_id = str(meta.get("acceptance_id") or "")
+        if not db.verify_checkout_acceptance(acc_id, sess["id"]):
+            return RedirectResponse("/#pricing", status_code=302)
+
+        sub_id = str(sess.get("subscription") or "").strip()
+        if not sub_id:
+            return RedirectResponse("/#pricing", status_code=302)
+
+        # Verify actual Stripe subscription & derive plan from real Stripe price_id
+        sub = await _fetch_stripe_subscription(sub_id)
+        if not sub:
+            return RedirectResponse("/#pricing", status_code=302)
+        sub_status = str(sub.get("status") or "")
+        verified_plan = _plan_from_subscription(sub)
+        if not verified_plan or sub_status not in {"active", "trialing"}:
+            return RedirectResponse("/#pricing", status_code=302)
 
         customer_email = (sess.get("customer_details") or {}).get("email") or sess.get("customer_email") or ""
-        sub_id = str(sess.get("subscription") or "")
 
-        ws, newly_activated = db.activate_workspace_once(
+        ws, cookie_granted = db.upsert_workspace_from_subscription(
             stripe_session_id=sess["id"],
-            plan=plan,
+            plan=verified_plan,
             stripe_customer_id=str(sess.get("customer") or ""),
             stripe_subscription_id=sub_id,
             customer_email=customer_email,
-            subscription_status="active",
+            subscription_status=sub_status,
+            issue_cookie=True,
         )
-        # Single-use activation (fixes C3!): if already activated earlier, do not mint cookie to another browser
-        if not newly_activated:
-            current = await _verify_active_workspace(request)
+        if not cookie_granted:
+            current = await _verify_workspace(request, allow_past_due=True)
             if current and current["id"] == ws["id"]:
                 return RedirectResponse("/workspace", status_code=302)
             return RedirectResponse("/workspace?login=1", status_code=302)
-
-        if not _is_internal_traffic(request):
-            db.record_funnel_event("checkout_completed", "/checkout/success", "de", plan)
 
         redirect = RedirectResponse("/workspace?welcome=1", status_code=302)
         _set_ws_cookie(redirect, request, ws)
         return redirect
 
-    # ---------- Workspace APIs (with real Shop vs Agency Plan Gating!) ----------
+    # ---------- Workspace APIs (with real Shop vs Agency Plan Gating & Folder Support!) ----------
 
     @app.post("/api/workspace/clients")
     async def workspace_add_client(request: Request, body: ClientFolderCreate) -> JSONResponse:
-        ws = await _verify_active_workspace(request)
+        ws = await _verify_workspace(request)
         if not ws:
             raise HTTPException(status_code=401, detail="Aktives Shop- oder Agentur-Abo erforderlich.")
         if ws["plan"] != "agency":
@@ -907,7 +1076,7 @@ def create_app(
 
     @app.patch("/api/workspace/reviews/{review_id}")
     async def workspace_update_review(request: Request, review_id: str, body: ReviewStatusUpdate) -> JSONResponse:
-        ws = await _verify_active_workspace(request)
+        ws = await _verify_workspace(request)
         if not ws:
             raise HTTPException(status_code=401, detail="Aktives Shop- oder Agentur-Abo erforderlich.")
         ok = db.update_review_status(ws["id"], review_id, body.status, body.reviewer_note)
@@ -917,7 +1086,7 @@ def create_app(
 
     @app.post("/api/workspace/batch-scan")
     async def workspace_batch_scan(request: Request, body: BatchScanRequest) -> JSONResponse:
-        ws = await _verify_active_workspace(request)
+        ws = await _verify_workspace(request)
         if not ws:
             raise HTTPException(status_code=401, detail="Aktives Agentur-Abo erforderlich.")
         if ws["plan"] != "agency":
@@ -925,11 +1094,18 @@ def create_app(
                 status_code=403,
                 detail="Serien-Batch-Prüfungen sind im Agentur-Plan (79 €/Mo netto) enthalten.",
             )
-        if ws["used_this_month"] + len(body.items) > ws["monthly_quota"]:
+        # Atomic reservation of batch units (fixes MA-1!)
+        total_units = len(body.items)
+        if not db.reserve_workspace_usage(ws["id"], total_units):
             raise HTTPException(status_code=429, detail="Monatskontingent im Workspace reicht für diesen Batch nicht aus.")
 
+        folders = db.list_client_folders(ws["id"])
+        folder_map = {c["id"]: c["client_name"] for c in folders}
+        folder_id = body.client_folder_id if (body.client_folder_id in folder_map) else (folders[0]["id"] if folders else "")
+        folder_name = folder_map.get(folder_id, "Standard-Shop")
+
         results = []
-        succeeded = 0
+        failed_units = 0
         for item in body.items:
             try:
                 rep = await run_empco_scan(
@@ -941,11 +1117,9 @@ def create_app(
                     dm_transport=dm_transport,
                     fetch_transport=fetch_transport,
                 )
-                db.increment_workspace_usage(ws["id"], 1)
-                succeeded += 1
                 log_row = db.add_review_log(
                     workspace_id=ws["id"],
-                    client_folder_id=body.client_folder_id,
+                    client_folder_id=folder_id,
                     item_label=item.label,
                     source_kind="batch",
                     high_risk=rep["counts"]["high_risk"],
@@ -956,6 +1130,8 @@ def create_app(
                     {
                         "ok": True,
                         "label": item.label,
+                        "folder_id": folder_id,
+                        "folder_name": folder_name,
                         "review_id": log_row["id"],
                         "updated_at": log_row["updated_at"],
                         "overall": rep["overall"],
@@ -966,13 +1142,17 @@ def create_app(
                     }
                 )
             except (ScanValidationError, UpstreamUnavailableError) as exc:
+                failed_units += 1
                 results.append({"ok": False, "label": item.label, "error": str(exc)})
+
+        if failed_units:
+            db.refund_workspace_usage(ws["id"], failed_units)
 
         ws_fresh = db.get_workspace(ws["id"])
         return JSONResponse(
             {
                 "items": results,
-                "succeeded": succeeded,
+                "succeeded": total_units - failed_units,
                 "workspace_usage": {
                     "plan": ws_fresh["plan"],
                     "used": ws_fresh["used_this_month"],
@@ -984,18 +1164,21 @@ def create_app(
         )
 
     @app.get("/api/workspace/export.csv")
-    async def workspace_export_csv(request: Request) -> Response:
-        ws = await _verify_active_workspace(request)
+    async def workspace_export_csv(request: Request, folder: str = "") -> Response:
+        ws = await _verify_workspace(request, allow_past_due=True)
         if not ws:
             raise HTTPException(status_code=401, detail="Aktives Shop- oder Agentur-Abo erforderlich.")
-        rows = db.list_review_logs(ws["id"])
+        clients = db.list_client_folders(ws["id"])
+        folder_map = {c["id"]: c["client_name"] for c in clients}
+        rows = db.list_review_logs(ws["id"], client_folder_id=folder.strip())
         buf = io.StringIO()
         writer = csv.writer(buf, delimiter=";")
-        writer.writerow(["ID", "Bezeichnung", "Quelle", "Hochrisiko", "Beleg fehlt", "Unkritisch", "Status", "Notiz", "Aktualisiert UTC"])
+        writer.writerow(["ID", "Kunden-Ordner", "Bezeichnung", "Quelle", "Hochrisiko", "Beleg fehlt", "Unkritisch", "Status", "Notiz", "Aktualisiert UTC"])
         for r in rows:
             writer.writerow(
                 [
                     csv_safe_cell(r["id"]),
+                    csv_safe_cell(folder_map.get(r.get("client_folder_id", ""), "Standard-Shop")),
                     csv_safe_cell(r["item_label"]),
                     csv_safe_cell(r["source_kind"]),
                     csv_safe_cell(r["high_risk_count"]),

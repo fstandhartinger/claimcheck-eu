@@ -194,9 +194,12 @@
       const covEl = document.getElementById("coverage-note");
       if (covEl && report.coverage) {
         const c = report.coverage;
+        const truncNote = c.truncated
+          ? (isEn ? " (source truncated at size limit)" : " (Quelle am Größenlimit gekürzt)")
+          : "";
         covEl.textContent = isEn
-          ? `Coverage: ${c.checked} of ${c.total} sentences checked${c.complete ? " (complete)" : " — upgrade for up to 30 sentences/scan"}`
-          : `Prüfabdeckung: ${c.checked} von ${c.total} Sätzen geprüft${c.complete ? " (vollständig)" : " — für bis zu 30 Sätze/Prüfung auf Shop/Agentur erweitern"}`;
+          ? `Coverage: ${c.checked} of ${c.total} segments checked${c.complete ? " (complete)" : " (partial — upgrade for up to 30 segments/scan)"}${truncNote}`
+          : `Prüfabdeckung: ${c.checked} von ${c.total} Abschnitten geprüft${c.complete ? " (vollständig)" : " (Teilprüfung — bis 30 Abschnitte/Prüfung ab Shop-Plan)"}${truncNote}`;
       }
 
       document.getElementById("kpi-high").textContent = String(report.counts.high_risk);
@@ -433,7 +436,9 @@
     const emptyRow = tbody.querySelector(".empty-row");
     if (emptyRow) emptyRow.remove();
     const tr = document.createElement("tr");
+    tr.dataset.folderId = item.folder_id || "";
     tr.innerHTML = `
+      <td><span class="pill pill-neutral">${escHtml(item.folder_name || "Standard-Shop")}</span></td>
       <td><strong>${escHtml(item.label)}</strong></td>
       <td>${escHtml(item.source || "batch")}</td>
       <td>${item.counts.high_risk}</td>
@@ -452,6 +457,26 @@
     tbody.prepend(tr);
     const sel = tr.querySelector(".review-status-select");
     if (sel) bindReviewSelect(sel);
+    applyFolderFilter();
+  }
+
+  const folderFilterSel = document.getElementById("review-folder-filter");
+  const wsExportCsvLink = document.getElementById("ws-export-csv-link");
+  function applyFolderFilter() {
+    if (!folderFilterSel) return;
+    const val = folderFilterSel.value || "";
+    document.querySelectorAll("#review-log-tbody tr[data-folder-id]").forEach((tr) => {
+      tr.classList.toggle("hidden", Boolean(val && tr.dataset.folderId !== val));
+    });
+    if (wsExportCsvLink) {
+      wsExportCsvLink.href = val
+        ? `/api/workspace/export.csv?folder=${encodeURIComponent(val)}`
+        : "/api/workspace/export.csv";
+    }
+  }
+  if (folderFilterSel) {
+    folderFilterSel.addEventListener("change", applyFolderFilter);
+    applyFolderFilter();
   }
 
   const wsSingleForm = document.getElementById("ws-single-form");
@@ -508,8 +533,11 @@
           prependReviewRow({
             label: label || (mode === "url" ? (data.source.title || "URL-Prüfung") : "Einzeltext-Prüfung"),
             source: mode,
+            folder_id: data.folder_id || folderId,
+            folder_name: data.folder_name || "Standard-Shop",
             counts: data.counts,
             review_id: data.review_log_id,
+            updated_at: data.updated_at,
           });
         }
       } finally {
@@ -523,6 +551,7 @@
     addClientForm.addEventListener("submit", async (e) => {
       e.preventDefault();
       const fd = new FormData(addClientForm);
+      const msgEl = document.getElementById("add-client-msg");
       const res = await fetch("/api/workspace/clients", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -531,7 +560,26 @@
           domain_hint: String(fd.get("domain_hint") || "").trim(),
         }),
       });
-      if (res.ok) window.location.reload();
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.id) {
+        // Update folder list & all folder dropdowns dynamically without reloading (preserves inline batch results!)
+        const list = document.getElementById("client-list");
+        if (list) {
+          const li = document.createElement("li");
+          li.innerHTML = `<strong>${escHtml(data.client_name)}</strong>${data.domain_hint ? ` <span>(${escHtml(data.domain_hint)})</span>` : ""}`;
+          list.appendChild(li);
+        }
+        document.querySelectorAll(".folder-select, .folder-filter-select").forEach((sel) => {
+          const opt = document.createElement("option");
+          opt.value = data.id;
+          opt.textContent = data.client_name;
+          sel.appendChild(opt);
+        });
+        addClientForm.reset();
+        if (msgEl) msgEl.textContent = `Ordner „${data.client_name}“ angelegt.`;
+      } else if (msgEl) {
+        msgEl.textContent = extractErrMsg(data, "Ordner konnte nicht angelegt werden.");
+      }
     });
   }
 
@@ -549,11 +597,17 @@
         out.innerHTML = `<div class="alert-box alert-error">Maximal 10 Artikel pro Batch-Lauf (aktuell ${allLines.length} Zeilen). Bitte aufteilen.</div>`;
         return;
       }
-      const items = allLines.map((line, i) => {
+      const parsed = allLines.map((line, i) => {
         const parts = line.split("|");
         if (parts.length >= 2) return { label: parts[0].trim(), text: parts.slice(1).join("|").trim() };
         return { label: `Artikel #${i + 1}`, text: line };
-      }).filter((it) => it.text.length >= 12);
+      });
+      const tooShort = parsed.filter((it) => it.text.length < 12);
+      if (tooShort.length) {
+        out.innerHTML = `<div class="alert-box alert-error">${tooShort.length} Zeile(n) enthalten weniger als 12 Zeichen Produkttext (${escHtml(tooShort.map((x) => x.label).join(", "))}). Bitte ergänzen oder entfernen.</div>`;
+        return;
+      }
+      const items = parsed;
 
       if (!items.length) {
         out.innerHTML = `<div class="alert-box alert-error">Bitte mindestens eine Zeile mit mindestens 12 Zeichen Text eingeben.</div>`;
@@ -608,6 +662,8 @@
           prependReviewRow({
             label: it.label,
             source: "batch",
+            folder_id: it.folder_id || folderId,
+            folder_name: it.folder_name || "Standard-Shop",
             counts: it.counts,
             review_id: it.review_id,
             updated_at: it.updated_at,

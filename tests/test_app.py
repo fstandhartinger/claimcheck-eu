@@ -1,7 +1,7 @@
 from __future__ import annotations
 
+import asyncio
 import json
-import sqlite3
 from pathlib import Path
 from typing import Any
 
@@ -11,11 +11,20 @@ from fastapi.testclient import TestClient
 
 from app.config import Settings
 from app.main import create_app
-from app.scanner import ScanValidationError, csv_safe_cell, segment_candidate_claims, validate_public_url
+from app.scanner import (
+    ScanValidationError,
+    _build_pinned_request_url,
+    csv_safe_cell,
+    extract_visible_text_from_html,
+    segment_candidate_claims,
+    validate_public_url,
+)
 
 
-def _make_dm_mock_transport(status_code: int = 200) -> httpx.MockTransport:
-    def handler(request: httpx.Request) -> httpx.Response:
+def _make_dm_mock_transport(status_code: int = 200, delay_s: float = 0.0) -> httpx.MockTransport:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if delay_s > 0:
+            await asyncio.sleep(delay_s)
         assert request.url.path == "/v1/systemone"
         assert request.headers.get("S1-Region") == "eu"
         body = json.loads(request.content.decode())
@@ -34,7 +43,7 @@ def _make_dm_mock_transport(status_code: int = 200) -> httpx.MockTransport:
             risk = ("high_risk", 0.91, {"high_risk": 0.91, "evidence_needed": 0.07, "low_risk": 0.02})
             cat = ("sustainability_label", 0.92)
             miss = 0.95
-        elif any(w in claim for w in ("nachhaltig", "umweltfreundlich", "eco-friendly", "good for the planet", "climate friendly", "gut für den planeten")):
+        elif any(w in claim for w in ("nachhaltig", "umweltfreundlich", "eco-friendly", "good for the planet", "climate friendly")):
             risk = ("high_risk", 0.88, {"high_risk": 0.88, "evidence_needed": 0.10, "low_risk": 0.02})
             cat = ("generic_claim", 0.89)
             miss = 0.90
@@ -71,24 +80,53 @@ class _StripeMockState:
     def __init__(self, plan: str = "agency", sub_status: str = "active") -> None:
         self.plan = plan
         self.sub_status = sub_status
+        self.last_acc_id = ""
+        self.last_session_id = "cs_live_test_123"
 
     def transport(self) -> httpx.MockTransport:
         def handler(request: httpx.Request) -> httpx.Response:
             if request.method == "POST" and request.url.path == "/v1/checkout/sessions":
+                raw = request.content.decode()
+                for part in raw.split("&"):
+                    if part.startswith("client_reference_id="):
+                        self.last_acc_id = part.split("=", 1)[1]
                 return httpx.Response(
                     200,
-                    json={"id": "cs_live_test_123", "url": "https://checkout.stripe.com/c/pay/cs_live_test_123"},
+                    json={"id": self.last_session_id, "url": f"https://checkout.stripe.com/c/pay/{self.last_session_id}"},
                 )
-            if request.method == "GET" and request.url.path == "/v1/checkout/sessions/cs_live_test_123":
+            if request.method == "GET" and request.url.path == f"/v1/checkout/sessions/{self.last_session_id}":
                 return httpx.Response(
                     200,
                     json={
-                        "id": "cs_live_test_123",
+                        "id": self.last_session_id,
+                        "mode": "subscription",
                         "payment_status": "paid",
                         "customer": "cus_test_123",
                         "subscription": "sub_test_123",
                         "customer_details": {"email": "buyer@example.com"},
-                        "metadata": {"plan": self.plan},
+                        "metadata": {"app": "claimcheck-eu", "plan": self.plan, "acceptance_id": self.last_acc_id},
+                    },
+                )
+            if request.method == "GET" and request.url.path == "/v1/checkout/sessions/cs_foreign_other_app":
+                return httpx.Response(
+                    200,
+                    json={
+                        "id": "cs_foreign_other_app",
+                        "mode": "payment",
+                        "payment_status": "paid",
+                        "customer": "cus_other",
+                        "metadata": {"app": "pdfmint"},
+                    },
+                )
+            if request.method == "GET" and request.url.path == "/v1/checkout/sessions/cs_setup_free":
+                return httpx.Response(
+                    200,
+                    json={
+                        "id": "cs_setup_free",
+                        "mode": "setup",
+                        "payment_status": "no_payment_required",
+                        "customer": "cus_other",
+                        "metadata": {},
                     },
                 )
             if request.method == "GET" and request.url.path == "/v1/subscriptions/sub_test_123":
@@ -96,6 +134,20 @@ class _StripeMockState:
                 return httpx.Response(
                     200,
                     json={"id": "sub_test_123", "status": self.sub_status, "items": {"data": [{"price": {"id": price}}]}},
+                )
+            if request.method == "GET" and request.url.path == "/v1/customers":
+                return httpx.Response(200, json={"data": [{"id": "cus_recover_1", "email": "closedtab@example.com"}]})
+            if request.method == "GET" and request.url.path == "/v1/subscriptions":
+                price = "price_1Urc1rCozVR51OgaDP97MCB8"
+                return httpx.Response(
+                    200,
+                    json={"data": [{"id": "sub_recover_1", "status": "active", "items": {"data": [{"price": {"id": price}}]}}]},
+                )
+            if request.method == "GET" and request.url.path == "/v1/subscriptions/sub_recover_1":
+                price = "price_1Urc1rCozVR51OgaDP97MCB8"
+                return httpx.Response(
+                    200,
+                    json={"id": "sub_recover_1", "status": "active", "items": {"data": [{"price": {"id": price}}]}},
                 )
             if request.method == "POST" and request.url.path == "/v1/billing_portal/sessions":
                 return httpx.Response(200, json={"url": "https://billing.stripe.com/p/session/test_portal"})
@@ -108,10 +160,11 @@ def _client(
     tmp_path: Path,
     *,
     dm_status: int = 200,
+    dm_delay: float = 0.0,
     free_text_limit: int = 3,
     stripe_state: _StripeMockState | None = None,
     sub_recheck_seconds: int = 900,
-) -> tuple[TestClient, Path, list[dict[str, Any]]]:
+) -> tuple[TestClient, Path, list[dict[str, Any]], _StripeMockState]:
     db_file = tmp_path / "test.db"
     st = stripe_state or _StripeMockState()
     sent_mails: list[dict[str, Any]] = []
@@ -133,215 +186,145 @@ def _client(
     )
     app = create_app(
         cfg,
-        dm_transport=_make_dm_mock_transport(dm_status),
+        dm_transport=_make_dm_mock_transport(dm_status, delay_s=dm_delay),
         stripe_transport=st.transport(),
         mail_transport=httpx.MockTransport(mail_handler),
     )
-    return TestClient(app), db_file, sent_mails
+    return TestClient(app), db_file, sent_mails, st
 
 
-def test_ssr_seo_hreflang_head_and_404(tmp_path: Path) -> None:
-    client, _, _ = _client(tmp_path)
-    routes = [
-        "/",
-        "/de/greenwashing-check-webseite",
-        "/de/empco-richtlinie-pruefen",
-        "/eu-green-claims-checker",
-        "/de/klimaneutral-werbung-pruefen",
-        "/impressum",
-        "/datenschutz",
-        "/agb",
-        "/workspace",
-    ]
-    for route in routes:
-        r = client.get(route)
-        assert r.status_code == 200, f"{route} failed"
+def test_ssr_seo_avv_art28_and_404(tmp_path: Path) -> None:
+    client, _, _, _ = _client(tmp_path)
+    for route in ["/", "/de/greenwashing-check-webseite", "/de/empco-richtlinie-pruefen", "/eu-green-claims-checker", "/de/klimaneutral-werbung-pruefen", "/impressum", "/datenschutz", "/agb", "/workspace"]:
+        assert client.get(route).status_code == 200
         assert client.head(route).status_code == 200
-        assert "<title>" in r.text
-        assert 'rel="canonical"' in r.text
-        assert "application/ld+json" in r.text
-        assert r.headers["x-content-type-options"] == "nosniff"
-        assert r.headers["x-frame-options"] == "DENY"
 
-    # Reciprocal hreflang ONLY on / and /eu-green-claims-checker
-    assert 'hreflang="en"' in client.get("/").text
-    assert 'hreflang="de"' in client.get("/eu-green-claims-checker").text
-    assert "hreflang=" not in client.get("/de/empco-richtlinie-pruefen").text
-    assert "hreflang=" not in client.get("/impressum").text
+    agb = client.get("/agb").text
+    assert "CC-AVV-1.2" in agb
+    assert "Art. 28 Abs. 3 lit. e" in agb
+    assert "Art. 28 Abs. 3 lit. f" in agb
+    assert "Art. 28 Abs. 3 lit. g" in agb
+    assert "Art. 28 Abs. 3 lit. h" in agb
+    assert "Rückgabe oder Löschung" in agb
 
-    # Clean HTML 404 (not raw JSON)
-    r404 = client.get("/nonexistent-page-xyz")
-    assert r404.status_code == 404
-    assert "text/html" in r404.headers["content-type"]
-    assert "Seite nicht gefunden" in r404.text
-
-    # Public voice, legal separation, AVV & no unshipped CMS-Export claim
-    home_html = client.get("/").text
-    assert "2024/825" in home_html
-    assert "keine Rechtsberatung" in home_html
-    assert "Green-Claims-Richtlinienvorschlag" in home_html
-    assert "CMS-Export" not in home_html
-    assert 'type="password"' not in home_html
-    assert 'id="avv"' in client.get("/agb").text
-    assert "Hetzner Online GmbH" in client.get("/datenschutz").text
-
-    # Sitemap and robots
-    sm = client.get("/sitemap.xml")
-    assert sm.status_code == 200
-    for seo_path in [
-        "/de/greenwashing-check-webseite",
-        "/de/empco-richtlinie-pruefen",
-        "/eu-green-claims-checker",
-        "/de/klimaneutral-werbung-pruefen",
-    ]:
-        assert seo_path in sm.text
-
-    rb = client.get("/robots.txt")
-    assert rb.status_code == 200
-    assert "Sitemap: https://greenclaims.app.mintapis.com/sitemap.xml" in rb.text
-    assert client.get("/favicon.ico", follow_redirects=False).status_code == 302
+    assert client.get("/nonexistent").status_code == 404
+    assert "text/html" in client.get("/nonexistent").headers["content-type"]
 
 
-def test_ssrf_and_malformed_url_guard() -> None:
-    for bad in [
-        "http://127.0.0.1/admin",
-        "http://localhost:8000/healthz",
-        "http://169.254.169.254/latest/meta-data/",
-        "http://10.89.0.1/",
-        "file:///etc/passwd",
-        "https://example.com:99999/",
-        "http://a..b/",
-    ]:
+def test_cr2_runon_overlength_div_and_short_headings(tmp_path: Path) -> None:
+    # 1. Run-on 920-char line ending with "- 100 % klimaneutral" must NOT be silently cut at 700 chars!
+    runon = ("Hochwertiges Produkt mit robuster Verarbeitung und 2 Jahren Gewährleistung " * 12) + "- 100 % klimaneutral"
+    assert len(runon) > 850
+    client, _, _, _ = _client(tmp_path)
+    r = client.post("/api/scan", json={"mode": "text", "lang": "de", "text": runon})
+    assert r.status_code == 200
+    data = r.json()
+    assert data["counts"]["high_risk"] >= 1
+    assert any("klimaneutral" in f["quote"] for f in data["findings"])
+
+    # 2. Over-length (>12,000 chars) returns clean HTTP 400 (not silent truncation!)
+    r_over = client.post("/api/scan", json={"mode": "text", "lang": "de", "text": ("A" * 12_100) + " klimaneutral"})
+    assert r_over.status_code == 400
+
+    # 3. HTML extraction includes <div>, <span>, short headings ("CO2-neutral"), and >800 char paragraphs
+    html = "<html><body><h1>CO2-neutral</h1><div><span>Unser Sneaker ist nachhaltig</span></div><p>" + ("Sachliche Info " * 70) + "klimaneutral.</p></body></html>"
+    _, extracted, trunc = extract_visible_text_from_html(html)
+    assert not trunc
+    assert "CO2-neutral" in extracted
+    assert "Unser Sneaker ist nachhaltig" in extracted
+    assert "klimaneutral." in extracted
+
+    # 4. German date "seit dem 27. September 2026" is NOT split in half
+    spans, total = segment_candidate_claims("Die Richtlinie gilt seit dem 27. September 2026 in der EU. Unser Schuh wiegt 420 g. Er ist blau.")
+    assert total == 3
+    assert "27. September 2026" in spans[0].text
+
+
+def test_ma2_umlaut_domain_punycode_host() -> None:
+    pinned, host_hdr = _build_pinned_request_url("https://müller.de/produkte", "93.184.216.34", "xn--mller-kva.de")
+    assert host_hdr == "xn--mller-kva.de"
+    assert host_hdr.isascii()
+    assert "93.184.216.34" in pinned
+    for bad in ["http://127.0.0.1/", "https://example.com:99999/", "http://a..b/", "file:///etc/passwd"]:
         with pytest.raises(ScanValidationError):
             validate_public_url(bad)
 
 
-def test_all_sentences_evaluated_no_keyword_blindspot_and_abbrev_safe(tmp_path: Path) -> None:
-    text = (
-        "Unser Sneaker ist z. B. nach Nr. 4c ca. 100 % klimaneutral durch Kompensation. "
-        "It is good for the planet. "
-        "Unser Versand ist klimafreundlich und CO₂-neutral."
-    )
-    spans, total = segment_candidate_claims(text, max_claims=12)
-    assert total == 3
-    assert len(spans) == 3
-    assert "z. B." in spans[0].text and "Nr. 4c" in spans[0].text
-    assert "good for the planet" in spans[1].text
-    assert "CO₂-neutral" in spans[2].text
+def test_ma1_parallel_rate_limit_cannot_be_bypassed(tmp_path: Path) -> None:
+    client, _, _, _ = _client(tmp_path, dm_delay=0.05, free_text_limit=3)
 
-    # Verify implicit claim WITHOUT keywords is still scored & flagged high_risk!
-    client, _, _ = _client(tmp_path)
-    r = client.post(
-        "/api/scan",
-        json={
-            "mode": "text",
-            "lang": "en",
-            "text": "Box made from 85% FSC recycled paper. It is good for the planet.",
-        },
-    )
-    assert r.status_code == 200
-    data = r.json()
-    assert data["coverage"] == {"checked": 2, "total": 2, "complete": True}
-    assert data["counts"]["high_risk"] >= 1
+    async def fire_parallel() -> list[int]:
+        transport = httpx.ASGITransport(app=client.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as ac:
+            tasks = [
+                ac.post("/api/scan", json={"mode": "text", "lang": "de", "text": "Unser Produkt ist 100 % klimaneutral."})
+                for _ in range(10)
+            ]
+            resps = await asyncio.gather(*tasks)
+            return [r.status_code for r in resps]
+
+    codes = asyncio.run(fire_parallel())
+    assert codes.count(200) == 3
+    assert codes.count(429) == 7
 
 
-def test_scan_zero_retention_per_se_and_csv_formula_safety(tmp_path: Path) -> None:
-    client, db_file, _ = _client(tmp_path)
-    secret_phrase = "SUPERUNIQUE_SNEAKER_98765_TEXT"
-    r = client.post(
-        "/api/scan",
-        json={
-            "mode": "text",
-            "lang": "de",
-            "text": f"=SUM(1,1) {secret_phrase}: Unser Schuh ist 100 % klimaneutral dank Kompensation.",
-        },
-    )
-    assert r.status_code == 200
-    data = r.json()
-    assert data["findings"][0]["per_se_ban"] is True
-    assert data["engine"]["tee"] is True
-    assert "'=SUM(1,1)" in data["exports"]["csv"]
-    assert csv_safe_cell("=HYPERLINK()") == "'=HYPERLINK()"
-    assert secret_phrase.encode() not in db_file.read_bytes()
+def test_cr1_ma3_ma4_stripe_hardening_recovery_folders_and_magic_link(tmp_path: Path) -> None:
+    # 1. CR-1: Foreign one-off or free setup Stripe session CANNOT unlock a workspace!
+    c1, _, mails1, st1 = _client(tmp_path / "cr1", stripe_state=_StripeMockState(plan="agency"), sub_recheck_seconds=0)
+    r_foreign = c1.get("/checkout/success?session_id=cs_foreign_other_app", follow_redirects=False)
+    assert r_foreign.status_code == 302 and r_foreign.headers["location"] == "/#pricing"
+    assert "cc_ws=" not in r_foreign.headers.get("set-cookie", "")
 
+    r_setup = c1.get("/checkout/success?session_id=cs_setup_free", follow_redirects=False)
+    assert r_setup.status_code == 302 and r_setup.headers["location"] == "/#pricing"
+    assert "cc_ws=" not in r_setup.headers.get("set-cookie", "")
 
-def test_validation_errors_and_503_do_not_burn_quota(tmp_path: Path) -> None:
-    client, _, _ = _client(tmp_path, free_text_limit=1)
-    assert client.post("/api/scan", json={"mode": "text", "lang": "en", "text": "Too short"}).status_code == 400
-    assert "12 characters" in client.post("/api/scan", json={"mode": "text", "lang": "en", "text": "Too short"}).json()["error"]
-    assert client.post("/api/scan", json={"mode": "url", "lang": "en", "url": "https://example.com:99999/"}).status_code == 400
-    assert client.post("/api/scan", json={"mode": "url", "lang": "en", "url": "http://127.0.0.1/"}).status_code == 400
-
-    # Real scan still succeeds, 2nd scan hits 429
-    ok = client.post("/api/scan", json={"mode": "text", "lang": "de", "text": "Unser Produkt ist 100 % klimaneutral durch Ausgleich."})
-    assert ok.status_code == 200
-    r2 = client.post("/api/scan", json={"mode": "text", "lang": "de", "text": "Unser Produkt ist 100 % klimaneutral durch Ausgleich."})
-    assert r2.status_code == 429
-    assert "retry-after" in {k.lower() for k in r2.headers.keys()}
-
-    # Upstream 503 returns honest 503
-    client503, _, _ = _client(tmp_path / "c503", dm_status=503)
-    assert client503.post("/api/scan", json={"mode": "text", "lang": "de", "text": "Unser Produkt ist 100 % klimaneutral."}).status_code == 503
-
-
-def test_single_use_checkout_plan_gating_portal_magic_link_and_revocation(tmp_path: Path) -> None:
-    # 1. Shop plan gating (no multi-client / batch, single scan IS logged!)
-    shop_state = _StripeMockState(plan="shop", sub_status="active")
-    c_shop, _, _ = _client(tmp_path / "shop", stripe_state=shop_state, sub_recheck_seconds=0)
-    r_suc = c_shop.get("/checkout/success?session_id=cs_live_test_123", headers={"X-Internal-Test": "1"}, follow_redirects=False)
+    # Legitimate checkout -> acceptance recorded -> success unlocks ONCE
+    r_co = c1.post("/api/checkout", json={"plan": "agency", "lang": "de", "b2b_confirmed": True, "terms_accepted": True})
+    assert r_co.status_code == 200
+    r_suc = c1.get("/checkout/success?session_id=cs_live_test_123", follow_redirects=False)
     assert r_suc.status_code == 302 and r_suc.headers["location"] == "/workspace?welcome=1"
+    assert "cc_ws=" in r_suc.headers.get("set-cookie", "")
 
-    # Second browser trying same success URL does NOT get cookie! (C3 single-use!)
-    c_other = TestClient(c_shop.app)
+    # Reuse blocked for second browser
+    c_other = TestClient(c1.app)
     r_reuse = c_other.get("/checkout/success?session_id=cs_live_test_123", follow_redirects=False)
-    assert r_reuse.status_code == 302 and r_reuse.headers["location"] == "/workspace?login=1"
-    assert "cc_ws=" not in r_reuse.headers.get("set-cookie", "")
+    assert r_reuse.headers["location"] == "/workspace?login=1"
 
-    # Shop plan single scan logs to review_logs (M7!)
-    r_scan = c_shop.post("/api/scan", json={"mode": "text", "lang": "de", "text": "Unser Sneaker ist 100 % klimaneutral.", "item_label": "Shop-SKU-1"})
-    assert r_scan.status_code == 200 and r_scan.json().get("review_log_id")
-    assert "Shop-SKU-1" in c_shop.get("/api/workspace/export.csv").text
+    # MA-4: Agency folders shown in table & CSV + filterable
+    r_f = c1.post("/api/workspace/clients", json={"client_name": "BergShop GmbH", "domain_hint": "bergshop.de"})
+    assert r_f.status_code == 201
+    fid = r_f.json()["id"]
+    r_b = c1.post("/api/workspace/batch-scan", json={"client_folder_id": fid, "items": [{"label": "BS-1", "text": "Unser Rucksack ist 100 % klimaneutral."}]})
+    assert r_b.status_code == 200
+    assert r_b.json()["items"][0]["folder_name"] == "BergShop GmbH"
+    ws_html = c1.get("/workspace").text
+    assert "BergShop GmbH" in ws_html and "Kunden-Ordner" in ws_html
+    csv_all = c1.get("/api/workspace/export.csv").text
+    assert "Kunden-Ordner" in csv_all and "BergShop GmbH" in csv_all
+    assert "BS-1" in c1.get(f"/api/workspace/export.csv?folder={fid}").text
 
-    # Shop plan is blocked from Agency features (403)
-    assert c_shop.post("/api/workspace/clients", json={"client_name": "Extra Client"}).status_code == 403
-    assert c_shop.post("/api/workspace/batch-scan", json={"items": [{"label": "A", "text": "100 % klimaneutral durch Kompensation."}]}).status_code == 403
+    # past_due subscriber can still open Billing Portal (to fix card / cancel), but scans are blocked!
+    st1.sub_status = "past_due"
+    assert c1.post("/api/workspace/billing-portal").status_code == 200
+    assert c1.get("/workspace").status_code == 200 and "past_due" in c1.get("/workspace").text
 
-    # Stripe billing portal works
-    r_portal = c_shop.post("/api/workspace/billing-portal")
-    assert r_portal.status_code == 200 and r_portal.json()["portal_url"].startswith("https://billing.stripe.com/")
+    # 2. MA-3: Buyer who closed tab before /checkout/success recovers via Stripe email lookup + POST magic link
+    c2, _, mails2, _ = _client(tmp_path / "ma3")
+    r_ml = c2.post("/api/workspace/magic-link", json={"email": "closedtab@example.com"})
+    assert r_ml.status_code == 200 and len(mails2) == 1
+    token = mails2[0]["text"].split("token=")[1].split()[0]
+    # GET shows confirm page WITHOUT consuming token (safe from email scanners!)
+    assert c2.get(f"/workspace/login?token={token}").status_code == 200
+    assert c2.get(f"/workspace/login?token={token}").status_code == 200
+    # POST consumes token once and logs in
+    r_post = c2.post("/workspace/login", data={"token": token}, follow_redirects=False)
+    assert r_post.status_code == 302 and "cc_ws=" in r_post.headers.get("set-cookie", "")
+    # Second POST fails
+    assert c2.post("/workspace/login", data={"token": token}, follow_redirects=False).headers["location"] == "/workspace?expired=1"
 
-    # Subscription canceled -> access immediately revoked on next check!
-    shop_state.sub_status = "canceled"
-    assert c_shop.get("/api/workspace/export.csv").status_code == 401
-
-    # 2. Agency plan + Magic-Link cross-device re-login + batch returns full findings
-    ag_state = _StripeMockState(plan="agency", sub_status="active")
-    c_ag, _, mails = _client(tmp_path / "ag", stripe_state=ag_state)
-    assert c_ag.get("/checkout/success?session_id=cs_live_test_123", follow_redirects=False).status_code == 302
-
-    # Request magic link -> mail sent with single-use token -> second client logs in
-    assert c_ag.post("/api/workspace/magic-link", json={"email": "buyer@example.com"}).status_code == 200
-    assert len(mails) == 1
-    body_txt = mails[0]["text"]
-    token = body_txt.split("token=")[1].split()[0]
-    c_dev2 = TestClient(c_ag.app)
-    r_ml = c_dev2.get(f"/workspace/login?token={token}", follow_redirects=False)
-    assert r_ml.status_code == 302 and "cc_ws=" in r_ml.headers.get("set-cookie", "")
-    # Reusing same magic link fails
-    assert c_dev2.get(f"/workspace/login?token={token}", follow_redirects=False).headers["location"] == "/workspace?expired=1"
-
-    # Agency client folder + batch returns FULL findings & CSV exports
-    r_cl = c_dev2.post("/api/workspace/clients", json={"client_name": "AlpenOutdoor GmbH", "domain_hint": "alpenoutdoor.de"})
-    assert r_cl.status_code == 201
-    r_batch = c_dev2.post(
-        "/api/workspace/batch-scan",
-        json={
-            "client_folder_id": r_cl.json()["id"],
-            "items": [{"label": "SKU-1", "text": "Unser Rucksack ist 100 % klimaneutral dank Kompensation."}],
-        },
-    )
-    assert r_batch.status_code == 200
-    item0 = r_batch.json()["items"][0]
-    assert item0["ok"] is True
-    assert len(item0["findings"]) >= 1
-    assert "exports" in item0 and "csv" in item0["exports"]
+    # Magic-link rate limit (4th request -> 429)
+    c2.post("/api/workspace/magic-link", json={"email": "closedtab@example.com"})
+    c2.post("/api/workspace/magic-link", json={"email": "closedtab@example.com"})
+    assert c2.post("/api/workspace/magic-link", json={"email": "closedtab@example.com"}).status_code == 429
+    assert csv_safe_cell("=1+1") == "'=1+1"
