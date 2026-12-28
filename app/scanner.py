@@ -202,7 +202,7 @@ async def fetch_url_text(
                 req_url, host_hdr = _build_pinned_request_url(current_url, validated_ip)
                 headers["Host"] = host_hdr
                 if current_url.lower().startswith("https://"):
-                    extensions["sni_hostname"] = ascii_host.encode("ascii")
+                    extensions["sni_hostname"] = ascii_host
 
             try:
                 async with client.stream("GET", req_url, headers=headers, extensions=extensions) as resp:
