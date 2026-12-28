@@ -53,6 +53,8 @@ logger = logging.getLogger("claimcheck")
 
 APP_DIR = Path(__file__).resolve().parent
 TEMPLATES = Jinja2Templates(directory=str(APP_DIR / "templates"))
+LEGACY_HOST = "greenclaims.app.mintapis.com"
+WORKSPACE_COOKIE = "cc_ws"
 
 
 class FreeRateLimiter:
@@ -306,15 +308,18 @@ def create_app(
         Keep /api/*, /healthz, /static/*, /favicon.ico, /checkout/*, and /workspace/login
         answering directly on the old host without redirect (DECISIONS dm-apps-own-subdomain-1228).
         """
-        host = (request.headers.get("host") or "").split(":", 1)[0].strip().lower()
+        host = request.url.hostname
         target_host = cfg.base_url.replace("https://", "").replace("http://", "").split("/", 1)[0].split(":", 1)[0].lower()
         if (
-            host == "greenclaims.app.mintapis.com"
+            host == LEGACY_HOST
             and target_host
             and host != target_host
             and request.method in {"GET", "HEAD"}
         ):
             p = request.url.path
+            # Old Checkout and magic-link returns can issue a host-only workspace cookie.
+            if p == "/workspace" and request.cookies.get(WORKSPACE_COOKIE):
+                return await call_next(request)
             bypass = (
                 p == "/healthz"
                 or p == "/favicon.ico"
@@ -325,7 +330,10 @@ def create_app(
             )
             if not bypass:
                 qs = f"?{request.url.query}" if request.url.query else ""
-                return RedirectResponse(f"{cfg.base_url}{p}{qs}", status_code=301)
+                response = RedirectResponse(f"{cfg.base_url}{p}{qs}", status_code=301)
+                if p == "/workspace":
+                    response.headers["Cache-Control"] = "no-store"
+                return response
         return await call_next(request)
 
     @app.middleware("http")
@@ -467,7 +475,7 @@ def create_app(
         return None
 
     async def _verify_workspace(request: Request, *, allow_past_due: bool = False) -> dict[str, Any] | None:
-        raw_cookie = request.cookies.get("cc_ws", "")
+        raw_cookie = request.cookies.get(WORKSPACE_COOKIE, "")
         if not raw_cookie:
             return None
         try:
@@ -506,7 +514,7 @@ def create_app(
     def _set_ws_cookie(response: Response, request: Request, ws: dict[str, Any]) -> None:
         token = signer.dumps({"ws_id": ws["id"], "plan": ws["plan"]})
         response.set_cookie(
-            key="cc_ws",
+            key=WORKSPACE_COOKIE,
             value=token,
             httponly=True,
             secure=_is_https(request),
@@ -817,7 +825,7 @@ def create_app(
         ctx["welcome"] = request.query_params.get("welcome") == "1"
         ctx["login_hint"] = request.query_params.get("login") == "1"
         ctx["link_expired"] = request.query_params.get("expired") == "1"
-        return TEMPLATES.TemplateResponse(request, "workspace.html", ctx)
+        return TEMPLATES.TemplateResponse(request, "workspace.html", ctx, headers={"Cache-Control": "no-store"})
 
     @app.get("/workspace/login", response_class=HTMLResponse)
     async def workspace_magic_link_confirm_page(request: Request, token: str = "") -> Response:
@@ -937,7 +945,7 @@ def create_app(
     @app.post("/api/workspace/logout")
     async def workspace_logout() -> JSONResponse:
         resp = JSONResponse({"ok": True})
-        resp.delete_cookie("cc_ws")
+        resp.delete_cookie(WORKSPACE_COOKIE)
         return resp
 
     @app.post("/api/workspace/billing-portal")
@@ -949,9 +957,10 @@ def create_app(
         if not cfg.stripe_secret_key:
             raise HTTPException(status_code=503, detail="Stripe ist nicht konfiguriert.")
 
+        return_base = f"https://{LEGACY_HOST}" if request.url.hostname == LEGACY_HOST else cfg.base_url
         data = {
             "customer": ws["stripe_customer_id"],
-            "return_url": f"{cfg.base_url}/workspace",
+            "return_url": f"{return_base}/workspace",
         }
         if cfg.stripe_portal_config:
             data["configuration"] = cfg.stripe_portal_config

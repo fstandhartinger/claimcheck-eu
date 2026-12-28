@@ -7,6 +7,7 @@ import json
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs
 
 import httpx
 import idna
@@ -87,6 +88,7 @@ class _StripeMockState:
         self.sub_status = sub_status
         self.last_acc_id = ""
         self.last_session_id = "cs_live_test_123"
+        self.portal_return_url = ""
 
     def transport(self) -> httpx.MockTransport:
         def handler(request: httpx.Request) -> httpx.Response:
@@ -155,6 +157,7 @@ class _StripeMockState:
                     json={"id": "sub_recover_1", "status": "active", "items": {"data": [{"price": {"id": price}}]}},
                 )
             if request.method == "POST" and request.url.path == "/v1/billing_portal/sessions":
+                self.portal_return_url = parse_qs(request.content.decode())["return_url"][0]
                 return httpx.Response(200, json={"url": "https://billing.stripe.com/p/session/test_portal"})
             return httpx.Response(404, json={"error": "not_found"})
 
@@ -312,6 +315,7 @@ def test_cr1_ma3_ma4_stripe_hardening_recovery_folders_and_magic_link(tmp_path: 
     # past_due subscriber can still open Billing Portal (to fix card / cancel), but scans are blocked!
     st1.sub_status = "past_due"
     assert c1.post("/api/workspace/billing-portal").status_code == 200
+    assert st1.portal_return_url == "https://claimcheck.decisionmodels.io/workspace"
     assert c1.get("/workspace").status_code == 200 and "past_due" in c1.get("/workspace").text
 
     # 2. MA-3: Buyer who closed tab before /checkout/success recovers via Stripe email lookup + POST magic link
@@ -678,3 +682,30 @@ def test_legacy_mintapis_host_301_pages_and_no_redirect_for_api_static_checkout(
     r_new = c.get("/", headers={"host": "claimcheck.decisionmodels.io"}, follow_redirects=False)
     assert r_new.status_code == 200
     assert 'href="https://claimcheck.decisionmodels.io/"' in r_new.text
+
+
+def test_legacy_checkout_keeps_workspace_on_the_cookie_host(tmp_path: Path) -> None:
+    client, _, _, stripe = _client(tmp_path)
+    old_base = "https://greenclaims.app.mintapis.com"
+    old = TestClient(client.app, base_url=old_base)
+    anonymous = old.head("/workspace", follow_redirects=False)
+    assert anonymous.status_code == 301
+    assert anonymous.headers["location"] == "https://claimcheck.decisionmodels.io/workspace"
+    assert anonymous.headers["cache-control"] == "no-store"
+
+    checkout = old.post(
+        "/api/checkout",
+        json={"plan": "agency", "lang": "de", "b2b_confirmed": True, "terms_accepted": True},
+    )
+    assert checkout.status_code == 200
+    workspace = old.get("/checkout/success?session_id=cs_live_test_123")
+    assert workspace.status_code == 200
+    assert str(workspace.url) == f"{old_base}/workspace?welcome=1"
+    assert workspace.headers["cache-control"] == "no-store"
+    assert 'id="btn-billing-portal"' in workspace.text
+
+    assert old.post("/api/workspace/billing-portal").status_code == 200
+    assert stripe.portal_return_url == f"{old_base}/workspace"
+
+    assert old.post("/api/workspace/logout").status_code == 200
+    assert old.get("/workspace", follow_redirects=False).status_code == 301
