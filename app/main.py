@@ -1,14 +1,18 @@
 from __future__ import annotations
 
+import asyncio
 import csv
 import hashlib
 import hmac
 import io
 import json
 import logging
+import math
+import re
 import time
 import uuid
 from collections import defaultdict
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -125,6 +129,7 @@ class ScanRequest(BaseModel):
     lang: str = Field(default="de", pattern="^(de|en)$")
     client_folder_id: str | None = Field(default=None, max_length=64)
     item_label: str | None = Field(default=None, max_length=120)
+    from_workspace: bool = Field(default=False)
 
 
 class CheckoutRequest(BaseModel):
@@ -199,6 +204,43 @@ def _iso_age_seconds(iso_str: str) -> float:
         return 1e9
 
 
+def _verify_stripe_signature(payload: bytes, sig_header: str, secret: str, tolerance_seconds: int = 300) -> bool:
+    if not secret or not sig_header:
+        return False
+    ts = ""
+    sigs: list[str] = []
+    for part in sig_header.split(","):
+        if "=" not in part:
+            continue
+        k, v = part.split("=", 1)
+        k = k.strip()
+        v = v.strip()
+        if k == "t":
+            ts = v
+        elif k == "v1":
+            sigs.append(v)
+    if not ts or not sigs:
+        return False
+    try:
+        ts_int = int(ts)
+    except ValueError:
+        return False
+    if abs(time.time() - ts_int) > tolerance_seconds:
+        return False
+    signed = f"{ts}.".encode("utf-8") + payload
+    expected = hmac.new(secret.encode("utf-8"), signed, hashlib.sha256).hexdigest()
+    return any(hmac.compare_digest(expected, s) for s in sigs)
+
+
+def _req_is_en(request: Request, explicit_lang: str = "") -> bool:
+    if explicit_lang == "en":
+        return True
+    if explicit_lang == "de":
+        return False
+    al = (request.headers.get("accept-language") or "").lower()
+    return al.startswith("en") and not al.startswith("de")
+
+
 def create_app(
     settings: Settings | None = None,
     *,
@@ -217,7 +259,36 @@ def create_app(
     )
     signer = URLSafeSerializer(cfg.session_secret, salt="claimcheck-ws-v2")
 
-    app = FastAPI(title=cfg.app_name, docs_url=None, redoc_url=None, openapi_url=None)
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        async def _retention_loop() -> None:
+            while True:
+                await asyncio.sleep(6 * 3600)
+                try:
+                    if cfg.stripe_secret_key:
+                        for ws in db.list_live_workspaces():
+                            sub = await _fetch_stripe_subscription(ws["stripe_subscription_id"])
+                            if sub:
+                                new_status = str(sub.get("status") or "canceled")
+                                new_plan = _plan_from_subscription(sub)
+                                if not new_plan:
+                                    new_status = "canceled"
+                                db.update_workspace_subscription(ws["id"], status=new_status, plan=new_plan)
+                    db.purge_expired_records()
+                except Exception:
+                    logger.warning("retention_purge_error")
+
+        task = asyncio.create_task(_retention_loop())
+        try:
+            yield
+        finally:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+
+    app = FastAPI(title=cfg.app_name, docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.state.settings = cfg
     app.state.db = db
     app.state.limiter = limiter
@@ -284,27 +355,50 @@ def create_app(
             logger.warning("stripe_sub_fetch_error")
         return None
 
-    async def _lookup_stripe_workspace_by_email(email: str) -> dict[str, Any] | None:
-        """Fallback lookup in Stripe for buyers who paid without returning to /checkout/success (fixes MA-3!)."""
-        if not cfg.stripe_secret_key or not email:
+    async def _lookup_stripe_workspace_by_email(raw_email: str) -> dict[str, Any] | None:
+        """Case-insensitive Stripe customer + subscription recovery for closed-tab & returning buyers (fixes M-1!)."""
+        raw = (raw_email or "").strip()
+        norm = raw.lower()
+        if not cfg.stripe_secret_key or not norm:
             return None
         try:
             async with httpx.AsyncClient(timeout=15.0, transport=stripe_transport) as client:
-                rc = await client.get(
-                    "https://api.stripe.com/v1/customers",
-                    params={"email": email, "limit": "5"},
-                    auth=(cfg.stripe_secret_key, ""),
-                )
-                if rc.status_code != 200:
-                    return None
-                customers = rc.json().get("data") or []
-                for cust in customers:
-                    cid = cust.get("id", "")
-                    if not cid:
-                        continue
+                customers_by_id: dict[str, dict[str, Any]] = {}
+
+                # 1) Case-insensitive Stripe Customer Search (live Stripe supports email:'...' case-insensitively)
+                if re.fullmatch(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}", raw):
+                    try:
+                        rsch = await client.get(
+                            "https://api.stripe.com/v1/customers/search",
+                            params={"query": f"email:'{norm}'", "limit": "10"},
+                            auth=(cfg.stripe_secret_key, ""),
+                        )
+                        if rsch.status_code == 200:
+                            for c in rsch.json().get("data") or []:
+                                if c.get("id"):
+                                    customers_by_id[str(c["id"])] = c
+                    except httpx.HTTPError:
+                        pass
+
+                # 2) Direct /v1/customers?email=... with BOTH exact user casing AND lowercased email
+                queries = [raw] if raw == norm else [raw, norm]
+                for q_email in queries:
+                    rc = await client.get(
+                        "https://api.stripe.com/v1/customers",
+                        params={"email": q_email, "limit": "10"},
+                        auth=(cfg.stripe_secret_key, ""),
+                    )
+                    if rc.status_code == 200:
+                        for c in rc.json().get("data") or []:
+                            if c.get("id"):
+                                customers_by_id[str(c["id"])] = c
+
+                # Collect matching ClaimCheck EU subscriptions, preferring active/trialing over past_due
+                candidates: list[tuple[int, str, str, str, str]] = []
+                for cid in customers_by_id:
                     rs = await client.get(
                         "https://api.stripe.com/v1/subscriptions",
-                        params={"customer": cid, "status": "all", "limit": "10"},
+                        params={"customer": cid, "status": "all", "limit": "20"},
                         auth=(cfg.stripe_secret_key, ""),
                     )
                     if rs.status_code != 200:
@@ -316,16 +410,23 @@ def create_app(
                         plan = _plan_from_subscription(sub)
                         if not plan:
                             continue
-                        ws, _ = db.upsert_workspace_from_subscription(
-                            stripe_session_id=f"sub_sync_{sub['id']}",
-                            plan=plan,
-                            stripe_customer_id=cid,
-                            stripe_subscription_id=sub["id"],
-                            customer_email=email,
-                            subscription_status=status,
-                            issue_cookie=False,
-                        )
-                        return ws
+                        rank = 0 if status in {"active", "trialing"} else 1
+                        candidates.append((rank, cid, str(sub["id"]), plan, status))
+
+                if not candidates:
+                    return None
+                candidates.sort(key=lambda x: x[0])
+                _, best_cid, best_sub_id, best_plan, best_status = candidates[0]
+                ws, _ = db.upsert_workspace_from_subscription(
+                    stripe_session_id=f"sub_sync_{best_sub_id}",
+                    plan=best_plan,
+                    stripe_customer_id=best_cid,
+                    stripe_subscription_id=best_sub_id,
+                    customer_email=norm,
+                    subscription_status=best_status,
+                    issue_cookie=False,
+                )
+                return ws
         except httpx.HTTPError:
             logger.warning("stripe_email_lookup_error")
         return None
@@ -623,11 +724,42 @@ def create_app(
     async def workspace_page(request: Request) -> HTMLResponse:
         ws = await _verify_workspace(request, allow_past_due=True)
         folder_filter = (request.query_params.get("folder") or "").strip()
+        try:
+            page = max(1, int(request.query_params.get("page") or "1"))
+        except ValueError:
+            page = 1
+        page_size = 100
         clients = db.list_client_folders(ws["id"]) if ws else []
         folder_map = {c["id"]: c["client_name"] for c in clients}
-        reviews = db.list_review_logs(ws["id"], client_folder_id=folder_filter) if ws else []
+        total_reviews = db.count_review_logs(ws["id"], client_folder_id=folder_filter) if ws else 0
+        total_pages = max(1, math.ceil(total_reviews / page_size)) if total_reviews else 1
+        if page > total_pages:
+            page = total_pages
+        offset = (page - 1) * page_size
+        reviews = (
+            db.list_review_logs(ws["id"], client_folder_id=folder_filter, limit=page_size, offset=offset)
+            if ws
+            else []
+        )
         for r in reviews:
             r["folder_name"] = folder_map.get(r.get("client_folder_id", ""), "Standard-Shop")
+            cov_c = int(r.get("coverage_checked") or 0)
+            cov_t = int(r.get("coverage_total") or 0)
+            is_complete = bool(r.get("coverage_complete", 1))
+            is_trunc = bool(r.get("source_truncated", 0))
+            if cov_t > 0:
+                if is_complete and not is_trunc:
+                    r["coverage_label"] = f"Vollständig ({cov_c}/{cov_t})"
+                elif is_trunc:
+                    r["coverage_label"] = f"Teilprüfung ({cov_c}/{cov_t}, gekürzt)"
+                else:
+                    r["coverage_label"] = f"Teilprüfung ({cov_c}/{cov_t})"
+            else:
+                r["coverage_label"] = "Vollständig" if (is_complete and not is_trunc) else "Teilprüfung"
+            r["coverage_is_partial"] = (not is_complete) or is_trunc
+
+        showing_from = offset + 1 if reviews else 0
+        showing_to = offset + len(reviews)
 
         ctx = _common_ctx(
             request,
@@ -642,6 +774,11 @@ def create_app(
         ctx["folder_map"] = folder_map
         ctx["folder_filter"] = folder_filter
         ctx["reviews"] = reviews
+        ctx["total_reviews"] = total_reviews
+        ctx["page"] = page
+        ctx["total_pages"] = total_pages
+        ctx["showing_from"] = showing_from
+        ctx["showing_to"] = showing_to
         ctx["welcome"] = request.query_params.get("welcome") == "1"
         ctx["login_hint"] = request.query_params.get("login") == "1"
         ctx["link_expired"] = request.query_params.get("expired") == "1"
@@ -678,7 +815,8 @@ def create_app(
 
     @app.post("/api/workspace/magic-link")
     async def workspace_request_magic_link(request: Request, body: MagicLinkRequest) -> JSONResponse:
-        email = body.email.strip().lower()
+        raw_email = body.email.strip()
+        email = raw_email.lower()
         is_en = body.lang == "en"
         ip = _client_ip(request)
 
@@ -706,24 +844,24 @@ def create_app(
         )
 
         ws = db.find_workspace_by_email(email)
-        if not ws:
-            # MA-3 fallback: buyer paid (or used Klarna) without landing on /checkout/success -> recover from Stripe!
-            ws = await _lookup_stripe_workspace_by_email(email)
+        if ws and ws.get("stripe_subscription_id"):
+            # Verify live Stripe status of existing local workspace first
+            sub = await _fetch_stripe_subscription(ws["stripe_subscription_id"])
+            if sub:
+                st = str(sub.get("status") or "canceled")
+                plan = _plan_from_subscription(sub)
+                if not plan:
+                    st = "canceled"
+                db.update_workspace_subscription(ws["id"], status=st, plan=plan)
+                ws = db.get_workspace(ws["id"]) or ws
 
-        if not ws or not ws.get("stripe_subscription_id"):
-            return JSONResponse({"ok": True, "message": generic_ok})
+        # M-1 fix: ALWAYS query Stripe (case-insensitive + exact casing) when no local workspace OR local workspace is not live!
+        if not ws or not ws.get("stripe_subscription_id") or ws.get("subscription_status") not in {"active", "trialing", "past_due"}:
+            recovered = await _lookup_stripe_workspace_by_email(raw_email)
+            if recovered:
+                ws = recovered
 
-        # Verify live Stripe status (allow active, trialing, AND past_due so user can update card / cancel in portal)
-        sub = await _fetch_stripe_subscription(ws["stripe_subscription_id"])
-        if sub:
-            st = str(sub.get("status") or "canceled")
-            plan = _plan_from_subscription(sub)
-            if not plan:
-                st = "canceled"
-            db.update_workspace_subscription(ws["id"], status=st, plan=plan)
-            ws = db.get_workspace(ws["id"]) or ws
-
-        if ws.get("subscription_status") not in {"active", "trialing", "past_due"}:
+        if not ws or not ws.get("stripe_subscription_id") or ws.get("subscription_status") not in {"active", "trialing", "past_due"}:
             return JSONResponse({"ok": True, "message": generic_ok})
 
         token = db.create_magic_link(ws["id"], ttl_seconds=900)
@@ -793,9 +931,24 @@ def create_app(
 
     @app.post("/api/scan")
     async def api_scan(request: Request, body: ScanRequest) -> JSONResponse:
-        ws = await _verify_workspace(request)
+        ws_any = await _verify_workspace(request, allow_past_due=True)
+        ws = ws_any if (ws_any and ws_any.get("subscription_status") in {"active", "trialing"}) else None
         ip = _client_ip(request)
         is_en = body.lang == "en"
+
+        # m-1 fix: past_due subscribers in /workspace must NOT fall back to anonymous scans pretending to save
+        if ws_any and ws_any.get("subscription_status") == "past_due" and (body.from_workspace or body.client_folder_id):
+            return JSONResponse(
+                status_code=402,
+                content={
+                    "error": (
+                        "Subscription payment is past due — workspace scans are paused. Please update your payment method in the Stripe Billing Portal."
+                        if is_en
+                        else "Abo-Zahlung überfällig (past_due) — Workspace-Prüfungen sind pausiert. Bitte Zahlungsmethode im Stripe-Kundenportal aktualisieren."
+                    ),
+                    "code": "subscription_past_due",
+                },
+            )
 
         max_claims = cfg.max_claims_free
         free_tok = ""
@@ -875,6 +1028,7 @@ def create_app(
             folder_map = {c["id"]: c["client_name"] for c in folders}
             folder_id = body.client_folder_id if (body.client_folder_id in folder_map) else (folders[0]["id"] if folders else "")
             label = (body.item_label or "").strip() or report["source"].get("title") or ("URL-Prüfung" if body.mode == "url" else "Einzeltext-Prüfung")
+            cov = report.get("coverage") or {}
             log_row = db.add_review_log(
                 workspace_id=ws["id"],
                 client_folder_id=folder_id,
@@ -883,6 +1037,10 @@ def create_app(
                 high_risk=report["counts"]["high_risk"],
                 evidence=report["counts"]["evidence_needed"],
                 low_risk=report["counts"]["low_risk"],
+                coverage_checked=int(cov.get("checked") or 0),
+                coverage_total=int(cov.get("total") or 0),
+                coverage_complete=bool(cov.get("complete", True)),
+                source_truncated=bool(cov.get("truncated", False)),
             )
             report["review_log_id"] = log_row["id"]
             report["folder_id"] = folder_id
@@ -1059,45 +1217,111 @@ def create_app(
         _set_ws_cookie(redirect, request, ws)
         return redirect
 
+    @app.post("/api/webhooks/stripe")
+    async def stripe_webhook(request: Request) -> JSONResponse:
+        """Signed Stripe webhook for instant closed-tab provisioning (M-1) & prompt contract-end retention (m-4)."""
+        if not cfg.stripe_webhook_secret:
+            raise HTTPException(status_code=503, detail="Webhook secret not configured.")
+        raw_body = await request.body()
+        sig = request.headers.get("stripe-signature", "")
+        if not _verify_stripe_signature(raw_body, sig, cfg.stripe_webhook_secret):
+            raise HTTPException(status_code=400, detail="Invalid Stripe signature.")
+
+        try:
+            event = json.loads(raw_body.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError) as exc:
+            raise HTTPException(status_code=400, detail="Invalid JSON payload.") from exc
+
+        etype = str(event.get("type") or "")
+        obj = (event.get("data") or {}).get("object") or {}
+
+        if etype == "checkout.session.completed":
+            meta = obj.get("metadata") or {}
+            if obj.get("mode") == "subscription" and meta.get("app") == "claimcheck-eu":
+                sub_id = str(obj.get("subscription") or "").strip()
+                if sub_id:
+                    sub = await _fetch_stripe_subscription(sub_id)
+                    if sub:
+                        plan = _plan_from_subscription(sub)
+                        status = str(sub.get("status") or "")
+                        if plan and status in {"active", "trialing", "past_due"}:
+                            email = (obj.get("customer_details") or {}).get("email") or obj.get("customer_email") or ""
+                            db.upsert_workspace_from_subscription(
+                                stripe_session_id=str(obj.get("id") or f"wh_{sub_id}"),
+                                plan=plan,
+                                stripe_customer_id=str(obj.get("customer") or ""),
+                                stripe_subscription_id=sub_id,
+                                customer_email=email,
+                                subscription_status=status,
+                                issue_cookie=False,
+                            )
+        elif etype in {"customer.subscription.updated", "customer.subscription.deleted"}:
+            sub_id = str(obj.get("id") or "").strip()
+            if sub_id:
+                ws = db.find_workspace_by_subscription(sub_id)
+                if ws:
+                    new_status = "canceled" if etype == "customer.subscription.deleted" else str(obj.get("status") or "canceled")
+                    new_plan = _plan_from_subscription(obj)
+                    if etype == "customer.subscription.updated" and not new_plan:
+                        new_status = "canceled"
+                    db.update_workspace_subscription(ws["id"], status=new_status, plan=new_plan)
+
+        return JSONResponse({"received": True})
+
     # ---------- Workspace APIs (with real Shop vs Agency Plan Gating & Folder Support!) ----------
 
     @app.post("/api/workspace/clients")
     async def workspace_add_client(request: Request, body: ClientFolderCreate) -> JSONResponse:
+        is_en = _req_is_en(request)
         ws = await _verify_workspace(request)
         if not ws:
-            raise HTTPException(status_code=401, detail="Aktives Shop- oder Agentur-Abo erforderlich.")
+            raise HTTPException(
+                status_code=401,
+                detail="Active Shop or Agency subscription required." if is_en else "Aktives Shop- oder Agentur-Abo erforderlich.",
+            )
         if ws["plan"] != "agency":
             raise HTTPException(
                 status_code=403,
-                detail="Multi-Client-Ordner sind ab dem Agentur-Plan (79 €/Mo netto) verfügbar.",
+                detail="Multi-client folders require the Agency plan (€79/mo net)." if is_en else "Multi-Client-Ordner sind ab dem Agentur-Plan (79 €/Mo netto) verfügbar.",
             )
         folder = db.create_client_folder(ws["id"], body.client_name, body.domain_hint)
         return JSONResponse(folder, status_code=201)
 
     @app.patch("/api/workspace/reviews/{review_id}")
     async def workspace_update_review(request: Request, review_id: str, body: ReviewStatusUpdate) -> JSONResponse:
+        is_en = _req_is_en(request)
         ws = await _verify_workspace(request)
         if not ws:
-            raise HTTPException(status_code=401, detail="Aktives Shop- oder Agentur-Abo erforderlich.")
+            raise HTTPException(
+                status_code=401,
+                detail="Active Shop or Agency subscription required." if is_en else "Aktives Shop- oder Agentur-Abo erforderlich.",
+            )
         ok = db.update_review_status(ws["id"], review_id, body.status, body.reviewer_note)
         if not ok:
-            raise HTTPException(status_code=404, detail="Prüfeintrag nicht gefunden.")
+            raise HTTPException(status_code=404, detail="Review entry not found." if is_en else "Prüfeintrag nicht gefunden.")
         return JSONResponse({"ok": True, "id": review_id, "status": body.status})
 
     @app.post("/api/workspace/batch-scan")
     async def workspace_batch_scan(request: Request, body: BatchScanRequest) -> JSONResponse:
+        is_en = _req_is_en(request, body.lang)
         ws = await _verify_workspace(request)
         if not ws:
-            raise HTTPException(status_code=401, detail="Aktives Agentur-Abo erforderlich.")
+            raise HTTPException(
+                status_code=401,
+                detail="Active Agency subscription required." if is_en else "Aktives Agentur-Abo erforderlich.",
+            )
         if ws["plan"] != "agency":
             raise HTTPException(
                 status_code=403,
-                detail="Serien-Batch-Prüfungen sind im Agentur-Plan (79 €/Mo netto) enthalten.",
+                detail="Series batch scanning is included in the Agency plan (€79/mo net)." if is_en else "Serien-Batch-Prüfungen sind im Agentur-Plan (79 €/Mo netto) enthalten.",
             )
         # Atomic reservation of batch units (fixes MA-1!)
         total_units = len(body.items)
         if not db.reserve_workspace_usage(ws["id"], total_units):
-            raise HTTPException(status_code=429, detail="Monatskontingent im Workspace reicht für diesen Batch nicht aus.")
+            raise HTTPException(
+                status_code=429,
+                detail="Monthly workspace quota is insufficient for this batch." if is_en else "Monatskontingent im Workspace reicht für diesen Batch nicht aus.",
+            )
 
         folders = db.list_client_folders(ws["id"])
         folder_map = {c["id"]: c["client_name"] for c in folders}
@@ -1117,6 +1341,7 @@ def create_app(
                     dm_transport=dm_transport,
                     fetch_transport=fetch_transport,
                 )
+                cov = rep.get("coverage") or {}
                 log_row = db.add_review_log(
                     workspace_id=ws["id"],
                     client_folder_id=folder_id,
@@ -1125,6 +1350,10 @@ def create_app(
                     high_risk=rep["counts"]["high_risk"],
                     evidence=rep["counts"]["evidence_needed"],
                     low_risk=rep["counts"]["low_risk"],
+                    coverage_checked=int(cov.get("checked") or 0),
+                    coverage_total=int(cov.get("total") or 0),
+                    coverage_complete=bool(cov.get("complete", True)),
+                    source_truncated=bool(cov.get("truncated", False)),
                 )
                 results.append(
                     {
@@ -1165,22 +1394,40 @@ def create_app(
 
     @app.get("/api/workspace/export.csv")
     async def workspace_export_csv(request: Request, folder: str = "") -> Response:
+        is_en = _req_is_en(request)
         ws = await _verify_workspace(request, allow_past_due=True)
         if not ws:
-            raise HTTPException(status_code=401, detail="Aktives Shop- oder Agentur-Abo erforderlich.")
+            raise HTTPException(
+                status_code=401,
+                detail="Active Shop or Agency subscription required." if is_en else "Aktives Shop- oder Agentur-Abo erforderlich.",
+            )
         clients = db.list_client_folders(ws["id"])
         folder_map = {c["id"]: c["client_name"] for c in clients}
-        rows = db.list_review_logs(ws["id"], client_folder_id=folder.strip())
+        # M-2 fix: limit=None exports ALL stored entries (complete AVV lit. g export!)
+        rows = db.list_review_logs(ws["id"], client_folder_id=folder.strip(), limit=None)
         buf = io.StringIO()
         writer = csv.writer(buf, delimiter=";")
-        writer.writerow(["ID", "Kunden-Ordner", "Bezeichnung", "Quelle", "Hochrisiko", "Beleg fehlt", "Unkritisch", "Status", "Notiz", "Aktualisiert UTC"])
+        writer.writerow(["ID", "Kunden-Ordner", "Bezeichnung", "Quelle", "Vollständigkeit", "Hochrisiko", "Beleg fehlt", "Unkritisch", "Status", "Notiz", "Aktualisiert UTC"])
         for r in rows:
+            cov_c = int(r.get("coverage_checked") or 0)
+            cov_t = int(r.get("coverage_total") or 0)
+            is_complete = bool(r.get("coverage_complete", 1))
+            is_trunc = bool(r.get("source_truncated", 0))
+            if cov_t > 0:
+                cov_str = (
+                    f"Vollständig ({cov_c}/{cov_t})"
+                    if (is_complete and not is_trunc)
+                    else f"Teilprüfung ({cov_c}/{cov_t}{', gekürzt' if is_trunc else ''})"
+                )
+            else:
+                cov_str = "Vollständig" if (is_complete and not is_trunc) else "Teilprüfung"
             writer.writerow(
                 [
                     csv_safe_cell(r["id"]),
                     csv_safe_cell(folder_map.get(r.get("client_folder_id", ""), "Standard-Shop")),
                     csv_safe_cell(r["item_label"]),
                     csv_safe_cell(r["source_kind"]),
+                    csv_safe_cell(cov_str),
                     csv_safe_cell(r["high_risk_count"]),
                     csv_safe_cell(r["evidence_count"]),
                     csv_safe_cell(r["low_risk_count"]),

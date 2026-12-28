@@ -20,6 +20,7 @@ class Settings:
     stripe_price_shop: str = os.getenv("STRIPE_PRICE_SHOP", "price_1Urc1pCozVR51OgavueolbkG").strip()
     stripe_price_agency: str = os.getenv("STRIPE_PRICE_AGENCY", "price_1Urc1rCozVR51OgaDP97MCB8").strip()
     stripe_portal_config: str = os.getenv("STRIPE_PORTAL_CONFIG", "bpc_1UrcTRCozVR51OgaaHZTQJaN").strip()
+    stripe_webhook_secret: str = os.getenv("STRIPE_WEBHOOK_SECRET", "").strip()
 
     resend_api_key: str = os.getenv("RESEND_API_KEY", "").strip()
     mail_from: str = os.getenv("MAIL_FROM", "ClaimCheck EU <login@mail.mintapis.com>").strip()

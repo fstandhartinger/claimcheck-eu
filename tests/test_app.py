@@ -1,11 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 import json
+import time
 from pathlib import Path
 from typing import Any
 
 import httpx
+import idna
 import pytest
 from fastapi.testclient import TestClient
 
@@ -14,6 +18,7 @@ from app.main import create_app
 from app.scanner import (
     ScanValidationError,
     _build_pinned_request_url,
+    _local_context_window,
     csv_safe_cell,
     extract_visible_text_from_html,
     segment_candidate_claims,
@@ -328,3 +333,211 @@ def test_cr1_ma3_ma4_stripe_hardening_recovery_folders_and_magic_link(tmp_path: 
     c2.post("/api/workspace/magic-link", json={"email": "closedtab@example.com"})
     assert c2.post("/api/workspace/magic-link", json={"email": "closedtab@example.com"}).status_code == 429
     assert csv_safe_cell("=1+1") == "'=1+1"
+
+
+def test_r4_c1_inline_tags_footer_nav_and_m5_m3_m6() -> None:
+    # C-1a: Footer and nav claims are NEVER silently dropped
+    html = (
+        "<html><body>"
+        "<nav>100 % klimaneutraler Versand</nav>"
+        "<main>"
+        "<p>Unser Versand ist CO<sub>2</sub>-neutral.</p>"
+        "<p>Wir sind <strong>nicht</strong> klimaneutral, <a href='/x'>zu</a> 100 % <em>aus</em> Leder.</p>"
+        "</main>"
+        "<footer>Wir versenden 100 % klimaneutral.</footer>"
+        "</body></html>"
+    )
+    _, extracted, trunc = extract_visible_text_from_html(html)
+    assert not trunc
+    assert "100 % klimaneutraler Versand" in extracted
+    assert "Unser Versand ist CO2-neutral." in extracted
+    assert "Wir sind nicht klimaneutral, zu 100 % aus Leder." in extracted
+    assert "Wir versenden 100 % klimaneutral." in extracted
+
+    # m-3: Control chars in URL rejected with ScanValidationError (never 500)
+    for bad_ctrl in ["https://example.com/\x00foo", "https://example.com/\x7fbar", "https://example.com/\r\nX"]:
+        with pytest.raises(ScanValidationError):
+            validate_public_url(bad_ctrl)
+
+    # m-5: UTS #46 IDNA preserves sharp-s (fußball.de -> xn--fuball-cta.de, NOT fussball.de)
+    assert idna.encode("fußball.de", uts46=True).decode("ascii") == "xn--fuball-cta.de"
+
+    # m-6: Surrounding context window centers on later claims (not always chars 0..2400)
+    long_doc = ("Intro text. " * 300) + "Nachweis: Zertifikat XYZ-999 gilt für dieses Produkt. " + ("Tail. " * 100)
+    pos = long_doc.index("Zertifikat XYZ-999")
+    win = _local_context_window(long_doc, pos, pos + 30, window_chars=600)
+    assert "Zertifikat XYZ-999" in win
+    assert len(win) <= 600
+
+
+def test_r4_m1_case_insensitive_returning_buyer_and_webhook(tmp_path: Path) -> None:
+    sent_mails: list[dict[str, Any]] = []
+    webhook_secret = "whsec_test_r4_secret"
+
+    def mail_handler(request: httpx.Request) -> httpx.Response:
+        sent_mails.append(json.loads(request.content.decode()))
+        return httpx.Response(200, json={"id": "m1"})
+
+    # Mock Stripe with case-sensitive /v1/customers AND case-insensitive /v1/customers/search
+    customers = [
+        {"id": "cus_erika", "email": "Erika.Muster@Firma.de"},
+        {"id": "cus_returning", "email": "return@firma.de"},
+    ]
+    subs_by_cust = {
+        "cus_erika": [
+            {"id": "sub_erika_active", "status": "active", "items": {"data": [{"price": {"id": "price_1Urc1pCozVR51OgavueolbkG"}}]}},
+        ],
+        "cus_returning": [
+            {"id": "sub_old_canceled", "status": "canceled", "items": {"data": [{"price": {"id": "price_1Urc1pCozVR51OgavueolbkG"}}]}},
+            {"id": "sub_new_active", "status": "active", "items": {"data": [{"price": {"id": "price_1Urc1rCozVR51OgaDP97MCB8"}}]}},
+        ],
+    }
+
+    def stripe_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/customers/search":
+            q = (request.url.params.get("query") or "").lower()
+            found = [c for c in customers if f"email:'{c['email'].lower()}'" in q]
+            return httpx.Response(200, json={"data": found})
+        if request.url.path == "/v1/customers":
+            em = request.url.params.get("email") or ""
+            # Strict case-sensitive like real Stripe!
+            found = [c for c in customers if c["email"] == em]
+            return httpx.Response(200, json={"data": found})
+        if request.url.path == "/v1/subscriptions":
+            cid = request.url.params.get("customer") or ""
+            return httpx.Response(200, json={"data": subs_by_cust.get(cid, [])})
+        if request.url.path.startswith("/v1/subscriptions/"):
+            sid = request.url.path.rsplit("/", 1)[-1]
+            for slist in subs_by_cust.values():
+                for s in slist:
+                    if s["id"] == sid:
+                        return httpx.Response(200, json=s)
+        return httpx.Response(404, json={"error": "not_found"})
+
+    cfg = Settings(
+        dm_api_key="test-key",
+        stripe_secret_key="sk_test_dummy",
+        stripe_webhook_secret=webhook_secret,
+        resend_api_key="re_test_dummy",
+        db_path=str(tmp_path / "m1.db"),
+        database_url="",
+        base_url="https://greenclaims.app.mintapis.com",
+    )
+    app = create_app(
+        cfg,
+        dm_transport=_make_dm_mock_transport(),
+        stripe_transport=httpx.MockTransport(stripe_handler),
+        mail_transport=httpx.MockTransport(mail_handler),
+    )
+    client = TestClient(app)
+
+    # 1. Mixed-case customer found even when user types lowercase!
+    r1 = client.post("/api/workspace/magic-link", json={"email": "erika.muster@firma.de"})
+    assert r1.status_code == 200 and len(sent_mails) == 1
+
+    # 2. Returning customer with old local canceled workspace recovers NEW active subscription!
+    app.state.db.upsert_workspace_from_subscription(
+        stripe_session_id="cs_old_1",
+        plan="shop",
+        stripe_customer_id="cus_returning",
+        stripe_subscription_id="sub_old_canceled",
+        customer_email="return@firma.de",
+        subscription_status="canceled",
+    )
+    r2 = client.post("/api/workspace/magic-link", json={"email": "return@firma.de"})
+    assert r2.status_code == 200 and len(sent_mails) == 2
+    ws_new = app.state.db.find_workspace_by_email("return@firma.de")
+    assert ws_new is not None and ws_new["stripe_subscription_id"] == "sub_new_active" and ws_new["plan"] == "agency"
+
+    # 3. Signed Stripe webhook: customer.subscription.deleted marks ended_at promptly, and invalid sig is rejected
+    ev_payload = json.dumps({
+        "type": "customer.subscription.deleted",
+        "data": {"object": {"id": "sub_erika_active", "status": "canceled", "items": {"data": [{"price": {"id": "price_1Urc1pCozVR51OgavueolbkG"}}]}}},
+    }).encode("utf-8")
+    assert client.post("/api/webhooks/stripe", content=ev_payload, headers={"stripe-signature": "t=1,v1=bad"}).status_code == 400
+    ts = str(int(time.time()))
+    sig = hmac.new(webhook_secret.encode(), f"{ts}.".encode() + ev_payload, hashlib.sha256).hexdigest()
+    r_wh = client.post("/api/webhooks/stripe", content=ev_payload, headers={"stripe-signature": f"t={ts},v1={sig}"})
+    assert r_wh.status_code == 200
+    ws_erika = app.state.db.find_workspace_by_subscription("sub_erika_active")
+    assert ws_erika["subscription_status"] == "canceled" and ws_erika["ended_at"] != ""
+
+    # 4. m-2: Reactivating an unpaid/canceled workspace CLEARS ended_at so purge_expired_records NEVER deletes it!
+    with app.state.db._conn() as conn:
+        app.state.db._exec(conn, "UPDATE workspaces SET ended_at = '2025-01-01T00:00:00Z' WHERE id = ?", (ws_erika["id"],))
+    app.state.db.update_workspace_subscription(ws_erika["id"], status="active", plan="shop")
+    ws_react = app.state.db.get_workspace(ws_erika["id"])
+    assert ws_react["ended_at"] == ""
+    assert app.state.db.purge_expired_records() == 0
+    assert app.state.db.get_workspace(ws_erika["id"]) is not None
+
+
+def test_r4_m2_unbounded_csv_pagination_m3_truncation_m1_past_due_and_paid_race(tmp_path: Path) -> None:
+    st = _StripeMockState(plan="agency", sub_status="active")
+    c, _, _, _ = _client(tmp_path / "m2m3", stripe_state=st, sub_recheck_seconds=0)
+    c.post("/api/checkout", json={"plan": "agency", "lang": "de", "b2b_confirmed": True, "terms_accepted": True})
+    c.get("/checkout/success?session_id=cs_live_test_123", follow_redirects=False)
+
+    ws = c.app.state.db.find_workspace_by_email("buyer@example.com")
+    folders = c.app.state.db.list_client_folders(ws["id"])
+    fid = folders[0]["id"]
+
+    # Insert 250 review logs -> M-2: CSV exports ALL 250, /workspace paginates cleanly with count!
+    for i in range(250):
+        c.app.state.db.add_review_log(
+            ws["id"],
+            fid,
+            f"SKU-{i:03d}",
+            "text",
+            1,
+            0,
+            2,
+            coverage_checked=1,
+            coverage_total=1,
+            coverage_complete=(i != 249),
+            source_truncated=(i == 249),
+        )
+    html_p1 = c.get("/workspace").text
+    assert "Zeige 1–100 von 250 Einträgen" in html_p1
+    assert "Teilprüfung (1/1, gekürzt)" in html_p1
+    assert "Seite 1/3" in html_p1
+    html_p3 = c.get("/workspace?page=3").text
+    assert "Zeige 201–250 von 250 Einträgen" in html_p3
+
+    csv_text = c.get("/api/workspace/export.csv").text
+    csv_lines = [ln for ln in csv_text.strip().splitlines() if ln.strip()]
+    assert len(csv_lines) == 251  # header + 250 rows!
+    assert "Vollständigkeit" in csv_lines[0]
+    assert "Teilprüfung (1/1, gekürzt)" in csv_text
+
+    # m-1: past_due workspace hides single-check form AND rejects from_workspace /api/scan with 402!
+    st.sub_status = "past_due"
+    ws_pd_html = c.get("/workspace").text
+    assert 'id="ws-single-form"' not in ws_pd_html
+    assert "pausiert" in ws_pd_html
+    r_pd_scan = c.post(
+        "/api/scan",
+        json={"mode": "text", "lang": "de", "text": "Unser Produkt ist 100 % klimaneutral.", "client_folder_id": fid, "from_workspace": True},
+    )
+    assert r_pd_scan.status_code == 402
+
+    # Paid quota concurrency race: 10 parallel requests with only 3 units remaining -> exactly 3 succeed!
+    st.sub_status = "active"
+    with c.app.state.db._conn() as conn:
+        c.app.state.db._exec(conn, "UPDATE workspaces SET used_this_month = 2497 WHERE id = ?", (ws["id"],))
+    cookie_val = c.cookies.get("cc_ws")
+
+    async def fire_paid_parallel() -> list[int]:
+        transport = httpx.ASGITransport(app=c.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver", cookies={"cc_ws": cookie_val}) as ac:
+            tasks = [
+                ac.post("/api/scan", json={"mode": "text", "lang": "de", "text": "Unser Produkt ist 100 % klimaneutral.", "from_workspace": True})
+                for _ in range(10)
+            ]
+            resps = await asyncio.gather(*tasks)
+            return [r.status_code for r in resps]
+
+    paid_codes = asyncio.run(fire_paid_parallel())
+    assert paid_codes.count(200) == 3
+    assert paid_codes.count(429) == 7
+    assert c.app.state.db.get_workspace(ws["id"])["used_this_month"] == 2500

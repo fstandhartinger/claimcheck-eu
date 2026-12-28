@@ -71,6 +71,11 @@
 
       <div class="ws-card" style="margin-bottom: 1.25rem;">
         <h3>Einzelprüfung (Text oder Shop-URL) — direkt ins Freigabe-Protokoll</h3>
+        {% if workspace.subscription_status == 'past_due' %}
+        <p class="field-hint">
+          Einzelprüfungen im Workspace sind pausiert, bis die offene Rechnung über „Abo verwalten / kündigen“ beglichen ist. Ihr bestehendes Prüfprotokoll unten bleibt vollständig lesbar und exportierbar.
+        </p>
+        {% else %}
         <form id="ws-single-form" class="inline-form">
           <div class="ws-form-row">
             <div>
@@ -97,6 +102,7 @@
           <button type="submit" id="ws-single-submit" class="btn btn-primary">Prüfen &amp; im Protokoll erfassen</button>
         </form>
         <div id="ws-single-output" class="batch-output"></div>
+        {% endif %}
       </div>
 
       <div class="ws-grid">
@@ -123,7 +129,11 @@
 
         <div class="ws-card">
           <h3>Serien-Batch-Prüfung {% if workspace.plan != 'agency' %}<span class="pill pill-neutral">Agentur-Plan</span>{% endif %}</h3>
-          {% if workspace.plan == 'agency' %}
+          {% if workspace.subscription_status == 'past_due' %}
+          <p class="field-hint">
+            Serien-Batch-Prüfungen sind bei überfälliger Zahlung pausiert. Aktualisieren Sie Ihre Zahlungsmethode oben im Stripe-Kundenportal.
+          </p>
+          {% elif workspace.plan == 'agency' %}
           <form id="batch-scan-form" class="inline-form">
             <label class="field-label" for="ws-client-select">Kunden-Ordner</label>
             <select id="ws-client-select" name="client_folder_id" class="folder-select">
@@ -146,12 +156,19 @@
         </div>
       </div>
 
-      <div class="ws-card" style="margin-top: 1.5rem;">
-        <div class="result-header" style="margin-bottom: 0.75rem;">
-          <h3 style="margin: 0;">Prüf- &amp; Freigabe-Protokoll (Zero-Retention: nur Metadaten &amp; Zähler)</h3>
+      <div class="ws-card" style="margin-top: 1.5rem;" data-total-pages="{{ total_pages }}">
+        <div class="result-header" style="margin-bottom: 0.5rem;">
+          <div>
+            <h3 style="margin: 0;">Prüf- &amp; Freigabe-Protokoll (Zero-Retention: nur Metadaten &amp; Zähler)</h3>
+            {% if total_reviews > 0 %}
+            <p class="field-hint" style="margin: 0.25rem 0 0;">
+              Zeige {{ showing_from }}–{{ showing_to }} von {{ total_reviews }} Einträgen (Seite {{ page }}/{{ total_pages }} · CSV-Export enthält alle {{ total_reviews }} Einträge).
+            </p>
+            {% endif %}
+          </div>
           <div style="min-width: 220px;">
             <label class="sr-only" for="review-folder-filter">Nach Kunden-Ordner filtern</label>
-            <select id="review-folder-filter" class="folder-filter-select">
+            <select id="review-folder-filter" class="folder-filter-select" data-total-pages="{{ total_pages }}">
               <option value="">Alle Kunden-Ordner</option>
               {% for c in clients %}
               <option value="{{ c.id }}" {{ 'selected' if folder_filter == c.id else '' }}>{{ c.client_name }}</option>
@@ -166,6 +183,7 @@
                 <th>Kunden-Ordner</th>
                 <th>Bezeichnung</th>
                 <th>Quelle</th>
+                <th>Vollständigkeit</th>
                 <th>Hochrisiko</th>
                 <th>Beleg fehlt</th>
                 <th>Unkritisch</th>
@@ -179,6 +197,13 @@
                 <td><span class="pill pill-neutral">{{ r.folder_name }}</span></td>
                 <td><strong>{{ r.item_label }}</strong></td>
                 <td>{{ r.source_kind }}</td>
+                <td>
+                  {% if r.coverage_is_partial %}
+                  <span class="pill" style="background:#fef3c7;color:#92400e;">{{ r.coverage_label }}</span>
+                  {% else %}
+                  <span>{{ r.coverage_label }}</span>
+                  {% endif %}
+                </td>
                 <td>{{ r.high_risk_count }}</td>
                 <td>{{ r.evidence_count }}</td>
                 <td>{{ r.low_risk_count }}</td>
@@ -193,11 +218,22 @@
                 <td>{{ r.updated_at }}</td>
               </tr>
               {% else %}
-              <tr class="empty-row"><td colspan="8">Noch keine Prüfungen protokolliert. Starten Sie oben eine Einzel- oder Batch-Prüfung.</td></tr>
+              <tr class="empty-row"><td colspan="9">Noch keine Prüfungen protokolliert. Starten Sie oben eine Einzel- oder Batch-Prüfung.</td></tr>
               {% endfor %}
             </tbody>
           </table>
         </div>
+        {% if total_pages > 1 %}
+        <div class="export-actions" style="margin-top: 0.75rem; justify-content: flex-end;">
+          {% if page > 1 %}
+          <a class="btn btn-sm btn-secondary" href="/workspace?page={{ page - 1 }}{% if folder_filter %}&amp;folder={{ folder_filter }}{% endif %}">← Neuere Einträge</a>
+          {% endif %}
+          <span class="field-hint" style="align-self:center;">Seite {{ page }} von {{ total_pages }}</span>
+          {% if page < total_pages %}
+          <a class="btn btn-sm btn-secondary" href="/workspace?page={{ page + 1 }}{% if folder_filter %}&amp;folder={{ folder_filter }}{% endif %}">Ältere Einträge →</a>
+          {% endif %}
+        </div>
+        {% endif %}
       </div>
     {% endif %}
   </div>

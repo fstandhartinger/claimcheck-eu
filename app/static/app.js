@@ -194,12 +194,23 @@
       const covEl = document.getElementById("coverage-note");
       if (covEl && report.coverage) {
         const c = report.coverage;
+        const isPaid = Boolean(report.workspace_usage) || (c.max_claims && c.max_claims >= 30);
         const truncNote = c.truncated
-          ? (isEn ? " (source truncated at size limit)" : " (Quelle am Größenlimit gekürzt)")
+          ? (isEn ? " — source truncated at fetch/character limit (partial check)" : " — Quelle am Abruf-/Zeichenlimit gekürzt (Teilprüfung)")
           : "";
-        covEl.textContent = isEn
-          ? `Coverage: ${c.checked} of ${c.total} segments checked${c.complete ? " (complete)" : " (partial — upgrade for up to 30 segments/scan)"}${truncNote}`
-          : `Prüfabdeckung: ${c.checked} von ${c.total} Abschnitten geprüft${c.complete ? " (vollständig)" : " (Teilprüfung — bis 30 Abschnitte/Prüfung ab Shop-Plan)"}${truncNote}`;
+        if (c.complete && !c.truncated) {
+          covEl.textContent = isEn
+            ? `Coverage: ${c.checked} of ${c.total} segments checked (complete)`
+            : `Prüfabdeckung: ${c.checked} von ${c.total} Abschnitten geprüft (vollständig)`;
+        } else if (isPaid) {
+          covEl.textContent = isEn
+            ? `Coverage: ${c.checked} of ${c.total} segments checked (partial — max ${c.max_claims || 30} segments/scan)${truncNote}`
+            : `Prüfabdeckung: ${c.checked} von ${c.total} Abschnitten geprüft (Teilprüfung — max. ${c.max_claims || 30} Abschnitte/Prüfung)${truncNote}`;
+        } else {
+          covEl.textContent = isEn
+            ? `Coverage: ${c.checked} of ${c.total} segments checked (partial — up to 30 segments/scan from Shop Plan)${truncNote}`
+            : `Prüfabdeckung: ${c.checked} von ${c.total} Abschnitten geprüft (Teilprüfung — bis 30 Abschnitte/Prüfung ab Shop-Plan)${truncNote}`;
+        }
       }
 
       document.getElementById("kpi-high").textContent = String(report.counts.high_risk);
@@ -430,17 +441,35 @@
   }
   document.querySelectorAll(".review-status-select").forEach(bindReviewSelect);
 
+  function formatCoverageMeta(cov) {
+    if (!cov) return { text: "Vollständig", isPartial: false, bannerHtml: "" };
+    const isPartial = !cov.complete || Boolean(cov.truncated);
+    const trunc = Boolean(cov.truncated);
+    const label = isPartial
+      ? `Teilprüfung (${cov.checked}/${cov.total}${trunc ? ", gekürzt" : ""})`
+      : `Vollständig (${cov.checked}/${cov.total})`;
+    const bannerHtml = isPartial
+      ? `<div class="alert-box alert-upgrade" style="margin: 0.5rem 0;"><strong>Teilprüfung${trunc ? " — Quelle gekürzt" : ""}:</strong> Es wurden ${cov.checked} von ${cov.total} Abschnitten geprüft${trunc ? "; die Quelle wurde am Abruf-/Zeichenlimit gekürzt" : ""}. Nicht geprüfte Passagen können weitere kritische Aussagen enthalten.</div>`
+      : "";
+    return { text: label, isPartial, bannerHtml };
+  }
+
   function prependReviewRow(item) {
     const tbody = document.getElementById("review-log-tbody");
     if (!tbody) return;
     const emptyRow = tbody.querySelector(".empty-row");
     if (emptyRow) emptyRow.remove();
+    const covMeta = formatCoverageMeta(item.coverage);
+    const covCell = covMeta.isPartial
+      ? `<span class="pill" style="background:#fef3c7;color:#92400e;">${escHtml(covMeta.text)}</span>`
+      : `<span>${escHtml(covMeta.text)}</span>`;
     const tr = document.createElement("tr");
     tr.dataset.folderId = item.folder_id || "";
     tr.innerHTML = `
       <td><span class="pill pill-neutral">${escHtml(item.folder_name || "Standard-Shop")}</span></td>
       <td><strong>${escHtml(item.label)}</strong></td>
       <td>${escHtml(item.source || "batch")}</td>
+      <td>${covCell}</td>
       <td>${item.counts.high_risk}</td>
       <td>${item.counts.evidence_needed}</td>
       <td>${item.counts.low_risk}</td>
@@ -462,9 +491,14 @@
 
   const folderFilterSel = document.getElementById("review-folder-filter");
   const wsExportCsvLink = document.getElementById("ws-export-csv-link");
-  function applyFolderFilter() {
+  function applyFolderFilter(fromUserChange) {
     if (!folderFilterSel) return;
     const val = folderFilterSel.value || "";
+    const totalPages = Number(folderFilterSel.dataset.totalPages || "1");
+    if (fromUserChange && totalPages > 1) {
+      window.location.href = val ? `/workspace?folder=${encodeURIComponent(val)}` : "/workspace";
+      return;
+    }
     document.querySelectorAll("#review-log-tbody tr[data-folder-id]").forEach((tr) => {
       tr.classList.toggle("hidden", Boolean(val && tr.dataset.folderId !== val));
     });
@@ -475,8 +509,8 @@
     }
   }
   if (folderFilterSel) {
-    folderFilterSel.addEventListener("change", applyFolderFilter);
-    applyFolderFilter();
+    folderFilterSel.addEventListener("change", () => applyFolderFilter(true));
+    applyFolderFilter(false);
   }
 
   const wsSingleForm = document.getElementById("ws-single-form");
@@ -490,7 +524,7 @@
       const label = (document.getElementById("ws-single-label").value || "").trim();
       const raw = (document.getElementById("ws-single-input").value || "").trim();
 
-      const payload = { mode, lang: "de", client_folder_id: folderId, item_label: label };
+      const payload = { mode, lang: "de", client_folder_id: folderId, item_label: label, from_workspace: true };
       if (mode === "url") payload.url = raw;
       else payload.text = raw;
 
@@ -508,18 +542,21 @@
           return;
         }
         const cards = (data.findings || []).map((f) => renderFindingCardHtml(f, false)).join("");
+        const covMeta = formatCoverageMeta(data.coverage);
+        const savedNote = data.review_log_id ? " · im Protokoll gespeichert" : "";
         out.innerHTML = `
           <div class="batch-item-card">
             <div class="result-header">
               <div>
                 <span class="traffic-badge badge-${escHtml(data.overall.level)}">${escHtml(data.overall.label)}</span>
-                <p class="coverage-note">${data.coverage.checked} von ${data.coverage.total} Sätzen geprüft · im Protokoll gespeichert</p>
+                <p class="coverage-note">${escHtml(covMeta.text)}${savedNote}</p>
               </div>
               <div class="export-actions">
                 <button type="button" class="btn btn-sm btn-secondary ws-dl-csv">CSV laden</button>
                 <button type="button" class="btn btn-sm btn-secondary ws-cp-md">Markdown kopieren</button>
               </div>
             </div>
+            ${covMeta.bannerHtml}
             <div class="findings-list">${cards}</div>
           </div>
         `;
@@ -535,6 +572,7 @@
             source: mode,
             folder_id: data.folder_id || folderId,
             folder_name: data.folder_name || "Standard-Shop",
+            coverage: data.coverage,
             counts: data.counts,
             review_id: data.review_log_id,
             updated_at: data.updated_at,
@@ -642,18 +680,20 @@
             return;
           }
           const findingsHtml = (it.findings || []).map((f) => renderFindingCardHtml(f, false)).join("");
+          const covMeta = formatCoverageMeta(it.coverage);
           card.innerHTML = `
             <div class="result-header">
               <div>
                 <strong>${escHtml(it.label)}</strong> ·
                 <span class="traffic-badge badge-${escHtml(it.overall.level)}">${escHtml(it.overall.label)}</span>
-                <p class="coverage-note">${it.coverage.checked} von ${it.coverage.total} Sätzen geprüft · Hochrisiko: ${it.counts.high_risk}, Beleg fehlt: ${it.counts.evidence_needed}, Unkritisch: ${it.counts.low_risk}</p>
+                <p class="coverage-note">${escHtml(covMeta.text)} · Hochrisiko: ${it.counts.high_risk}, Beleg fehlt: ${it.counts.evidence_needed}, Unkritisch: ${it.counts.low_risk}</p>
               </div>
               <div class="export-actions">
                 <button type="button" class="btn btn-sm btn-secondary b-csv">CSV laden</button>
                 <button type="button" class="btn btn-sm btn-secondary b-md">Markdown kopieren</button>
               </div>
             </div>
+            ${covMeta.bannerHtml}
             <div class="findings-list">${findingsHtml}</div>
           `;
           card.querySelector(".b-csv").addEventListener("click", () => triggerCsvDownload(it.exports.csv, `claimcheck-${it.label.replace(/[^a-zA-Z0-9_-]/g, "_")}.csv`));
@@ -664,6 +704,7 @@
             source: "batch",
             folder_id: it.folder_id || folderId,
             folder_name: it.folder_name || "Standard-Shop",
+            coverage: it.coverage,
             counts: it.counts,
             review_id: it.review_id,
             updated_at: it.updated_at,

@@ -151,6 +151,10 @@ class AppDB:
                 low_risk_count INTEGER NOT NULL DEFAULT 0,
                 status TEXT NOT NULL DEFAULT 'open',
                 reviewer_note TEXT NOT NULL DEFAULT '',
+                coverage_checked INTEGER NOT NULL DEFAULT 0,
+                coverage_total INTEGER NOT NULL DEFAULT 0,
+                coverage_complete INTEGER NOT NULL DEFAULT 1,
+                source_truncated INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             )
@@ -159,24 +163,37 @@ class AppDB:
         with self._conn() as conn:
             for s in stmts:
                 conn.execute(s)
-            # Safe additive migrations for existing prod Postgres table
-            for col_def in ("cookie_issued INTEGER NOT NULL DEFAULT 0", "ended_at TEXT NOT NULL DEFAULT ''"):
+            # Safe additive migrations for existing prod Postgres/SQLite tables
+            migrations = [
+                ("workspaces", "cookie_issued INTEGER NOT NULL DEFAULT 0"),
+                ("workspaces", "ended_at TEXT NOT NULL DEFAULT ''"),
+                ("review_logs", "coverage_checked INTEGER NOT NULL DEFAULT 0"),
+                ("review_logs", "coverage_total INTEGER NOT NULL DEFAULT 0"),
+                ("review_logs", "coverage_complete INTEGER NOT NULL DEFAULT 1"),
+                ("review_logs", "source_truncated INTEGER NOT NULL DEFAULT 0"),
+            ]
+            for tbl, col_def in migrations:
                 col_name = col_def.split()[0]
                 try:
                     if self.is_pg:
-                        conn.execute(f"ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS {col_def}")
+                        conn.execute(f"ALTER TABLE {tbl} ADD COLUMN IF NOT EXISTS {col_def}")
                     else:
-                        cols = [r["name"] for r in conn.execute("PRAGMA table_info(workspaces)").fetchall()]
+                        cols = [r["name"] for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()]
                         if col_name not in cols:
-                            conn.execute(f"ALTER TABLE workspaces ADD COLUMN {col_def}")
+                            conn.execute(f"ALTER TABLE {tbl} ADD COLUMN {col_def}")
                 except Exception:
                     pass
-            # Purge expired magic links & workspaces canceled >30 days ago (retention enforcement)
-            cutoff_30d = (datetime.now(timezone.utc) - timedelta(days=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.purge_expired_records()
+
+    def purge_expired_records(self) -> int:
+        """Purge expired magic links & workspaces ended >30 days ago (AVV retention enforcement, fixes m-4)."""
+        cutoff_30d = (datetime.now(timezone.utc) - timedelta(days=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        purged = 0
+        with self._conn() as conn:
             self._exec(conn, "DELETE FROM magic_links WHERE expires_at < ?", (_utc_now(),))
             stale = self._exec(
                 conn,
-                "SELECT id FROM workspaces WHERE ended_at != '' AND ended_at < ?",
+                "SELECT id FROM workspaces WHERE ended_at != '' AND ended_at < ? AND subscription_status NOT IN ('active', 'trialing', 'past_due')",
                 (cutoff_30d,),
             ).fetchall()
             for r in stale:
@@ -184,6 +201,8 @@ class AppDB:
                 self._exec(conn, "DELETE FROM review_logs WHERE workspace_id = ?", (wid,))
                 self._exec(conn, "DELETE FROM client_folders WHERE workspace_id = ?", (wid,))
                 self._exec(conn, "DELETE FROM workspaces WHERE id = ?", (wid,))
+                purged += 1
+        return purged
 
     def record_funnel_event(self, event_name: str, page_path: str, lang: str = "de", plan: str = "") -> None:
         now = _utc_now()
@@ -254,11 +273,26 @@ class AppDB:
             ).fetchone()
             if existing:
                 ws = dict(existing)
-                # Update status/plan if refreshed
+                clear_ended = subscription_status in {"active", "trialing", "past_due"}
                 self._exec(
                     conn,
-                    "UPDATE workspaces SET subscription_status = ?, plan = ?, monthly_quota = ?, status_checked_at = ? WHERE id = ?",
-                    (subscription_status, plan, quota, now, ws["id"]),
+                    """
+                    UPDATE workspaces
+                    SET subscription_status = ?, plan = ?, monthly_quota = ?, status_checked_at = ?,
+                        customer_email = CASE WHEN ? != '' THEN ? ELSE customer_email END,
+                        ended_at = CASE WHEN ? = 1 THEN '' ELSE ended_at END
+                    WHERE id = ?
+                    """,
+                    (
+                        subscription_status,
+                        plan,
+                        quota,
+                        now,
+                        customer_email.strip().lower(),
+                        customer_email.strip().lower(),
+                        1 if clear_ended else 0,
+                        ws["id"],
+                    ),
                 )
                 if issue_cookie and not ws.get("cookie_issued"):
                     cur = self._exec(
@@ -330,10 +364,41 @@ class AppDB:
         with self._conn() as conn:
             row = self._exec(
                 conn,
-                "SELECT * FROM workspaces WHERE customer_email = ? ORDER BY created_at DESC LIMIT 1",
+                """
+                SELECT * FROM workspaces
+                WHERE customer_email = ?
+                ORDER BY
+                    CASE
+                        WHEN subscription_status IN ('active', 'trialing') THEN 0
+                        WHEN subscription_status = 'past_due' THEN 1
+                        ELSE 2
+                    END ASC,
+                    created_at DESC
+                LIMIT 1
+                """,
                 (norm,),
             ).fetchone()
             return dict(row) if row else None
+
+    def find_workspace_by_subscription(self, stripe_subscription_id: str) -> dict[str, Any] | None:
+        if not stripe_subscription_id:
+            return None
+        with self._conn() as conn:
+            row = self._exec(
+                conn,
+                "SELECT * FROM workspaces WHERE stripe_subscription_id = ? LIMIT 1",
+                (stripe_subscription_id,),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def list_live_workspaces(self) -> list[dict[str, Any]]:
+        """List workspaces whose subscription is not yet marked ended, for background Stripe reconciliation (m-4)."""
+        with self._conn() as conn:
+            rows = self._exec(
+                conn,
+                "SELECT * FROM workspaces WHERE stripe_subscription_id != '' AND ended_at = ''",
+            ).fetchall()
+            return [dict(r) for r in rows]
 
     def update_workspace_subscription(
         self,
@@ -342,22 +407,38 @@ class AppDB:
         status: str,
         plan: str | None = None,
     ) -> None:
+        """Update subscription status and clear ended_at on reactivation (fixes m-2 data-loss risk!)."""
         now = _utc_now()
-        ended_at = now if status in {"canceled", "unpaid", "incomplete_expired"} else ""
+        is_live = status in {"active", "trialing", "past_due"}
+        ended_val = now if status in {"canceled", "unpaid", "incomplete_expired"} else ""
         with self._conn() as conn:
             if plan in {"shop", "agency"}:
                 quota = 2500 if plan == "agency" else 500
-                self._exec(
-                    conn,
-                    "UPDATE workspaces SET subscription_status = ?, plan = ?, monthly_quota = ?, status_checked_at = ?, ended_at = CASE WHEN ended_at = '' THEN ? ELSE ended_at END WHERE id = ?",
-                    (status, plan, quota, now, ended_at, workspace_id),
-                )
+                if is_live:
+                    self._exec(
+                        conn,
+                        "UPDATE workspaces SET subscription_status = ?, plan = ?, monthly_quota = ?, status_checked_at = ?, ended_at = '' WHERE id = ?",
+                        (status, plan, quota, now, workspace_id),
+                    )
+                else:
+                    self._exec(
+                        conn,
+                        "UPDATE workspaces SET subscription_status = ?, plan = ?, monthly_quota = ?, status_checked_at = ?, ended_at = CASE WHEN ended_at = '' THEN ? ELSE ended_at END WHERE id = ?",
+                        (status, plan, quota, now, ended_val, workspace_id),
+                    )
             else:
-                self._exec(
-                    conn,
-                    "UPDATE workspaces SET subscription_status = ?, status_checked_at = ?, ended_at = CASE WHEN ended_at = '' THEN ? ELSE ended_at END WHERE id = ?",
-                    (status, now, ended_at, workspace_id),
-                )
+                if is_live:
+                    self._exec(
+                        conn,
+                        "UPDATE workspaces SET subscription_status = ?, status_checked_at = ?, ended_at = '' WHERE id = ?",
+                        (status, now, workspace_id),
+                    )
+                else:
+                    self._exec(
+                        conn,
+                        "UPDATE workspaces SET subscription_status = ?, status_checked_at = ?, ended_at = CASE WHEN ended_at = '' THEN ? ELSE ended_at END WHERE id = ?",
+                        (status, now, ended_val, workspace_id),
+                    )
 
     def create_magic_link(self, workspace_id: str, ttl_seconds: int = 900) -> str:
         raw_token = secrets.token_urlsafe(32)
@@ -450,17 +531,25 @@ class AppDB:
         evidence: int,
         low_risk: int,
         reviewer_note: str = "",
+        coverage_checked: int = 0,
+        coverage_total: int = 0,
+        coverage_complete: bool = True,
+        source_truncated: bool = False,
     ) -> dict[str, Any]:
         rid = f"rev_{uuid.uuid4().hex[:12]}"
-        now = _utc_now()
+        now_dt = datetime.now(timezone.utc)
+        created = now_dt.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        updated = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
         with self._conn() as conn:
             self._exec(
                 conn,
                 """
                 INSERT INTO review_logs
                 (id, workspace_id, client_folder_id, item_label, source_kind, high_risk_count,
-                 evidence_count, low_risk_count, status, reviewer_note, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?)
+                 evidence_count, low_risk_count, status, reviewer_note,
+                 coverage_checked, coverage_total, coverage_complete, source_truncated,
+                 created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     rid,
@@ -472,8 +561,12 @@ class AppDB:
                     evidence,
                     low_risk,
                     reviewer_note[:240],
-                    now,
-                    now,
+                    int(coverage_checked),
+                    int(coverage_total),
+                    1 if coverage_complete else 0,
+                    1 if source_truncated else 0,
+                    created,
+                    updated,
                 ),
             )
             row = self._exec(conn, "SELECT * FROM review_logs WHERE id = ?", (rid,)).fetchone()
@@ -490,18 +583,55 @@ class AppDB:
             )
             return cur.rowcount > 0
 
-    def list_review_logs(self, workspace_id: str, client_folder_id: str = "") -> list[dict[str, Any]]:
+    def count_review_logs(self, workspace_id: str, client_folder_id: str = "") -> int:
         with self._conn() as conn:
             if client_folder_id:
-                rows = self._exec(
+                row = self._exec(
                     conn,
-                    "SELECT * FROM review_logs WHERE workspace_id = ? AND client_folder_id = ? ORDER BY created_at DESC LIMIT 100",
+                    "SELECT COUNT(*) AS cnt FROM review_logs WHERE workspace_id = ? AND client_folder_id = ?",
                     (workspace_id, client_folder_id),
-                ).fetchall()
+                ).fetchone()
             else:
-                rows = self._exec(
+                row = self._exec(
                     conn,
-                    "SELECT * FROM review_logs WHERE workspace_id = ? ORDER BY created_at DESC LIMIT 100",
+                    "SELECT COUNT(*) AS cnt FROM review_logs WHERE workspace_id = ?",
                     (workspace_id,),
-                ).fetchall()
+                ).fetchone()
+            return int(row["cnt"]) if row else 0
+
+    def list_review_logs(
+        self,
+        workspace_id: str,
+        client_folder_id: str = "",
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> list[dict[str, Any]]:
+        """Return review logs. limit=None returns ALL rows (for complete CSV export per AVV lit. g, fixes M-2!)."""
+        with self._conn() as conn:
+            if client_folder_id:
+                if limit is None:
+                    rows = self._exec(
+                        conn,
+                        "SELECT * FROM review_logs WHERE workspace_id = ? AND client_folder_id = ? ORDER BY created_at DESC",
+                        (workspace_id, client_folder_id),
+                    ).fetchall()
+                else:
+                    rows = self._exec(
+                        conn,
+                        "SELECT * FROM review_logs WHERE workspace_id = ? AND client_folder_id = ? ORDER BY created_at DESC LIMIT ? OFFSET ?",
+                        (workspace_id, client_folder_id, int(limit), max(0, int(offset))),
+                    ).fetchall()
+            else:
+                if limit is None:
+                    rows = self._exec(
+                        conn,
+                        "SELECT * FROM review_logs WHERE workspace_id = ? ORDER BY created_at DESC",
+                        (workspace_id,),
+                    ).fetchall()
+                else:
+                    rows = self._exec(
+                        conn,
+                        "SELECT * FROM review_logs WHERE workspace_id = ? ORDER BY created_at DESC LIMIT ? OFFSET ?",
+                        (workspace_id, int(limit), max(0, int(offset))),
+                    ).fetchall()
             return [dict(r) for r in rows]

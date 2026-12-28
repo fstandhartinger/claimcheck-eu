@@ -12,6 +12,7 @@ from typing import Any
 from urllib.parse import urljoin, urlparse, urlunparse
 
 import httpx
+import idna
 from bs4 import BeautifulSoup
 
 from app.config import Settings
@@ -108,6 +109,8 @@ def validate_public_url(raw_url: str, lang: str = "de") -> tuple[str, str, str]:
     url = (raw_url or "").strip()
     if not url:
         raise ScanValidationError(_msg(lang, "Bitte eine gültige https://-URL angeben.", "Please enter a valid https:// URL."))
+    if any(ord(c) < 32 or ord(c) == 127 for c in url):
+        raise ScanValidationError(_msg(lang, "Die URL enthält unzulässige Steuerzeichen.", "URL contains invalid control characters."))
     if "://" in url:
         if not url.lower().startswith(("http://", "https://")):
             raise ScanValidationError(_msg(lang, "Nur öffentliche http://- oder https://-URLs sind erlaubt.", "Only public http:// or https:// URLs are allowed."))
@@ -132,8 +135,8 @@ def validate_public_url(raw_url: str, lang: str = "de") -> tuple[str, str, str]:
         raise ScanValidationError(_msg(lang, "Interne, lokale oder ungültige Adressen können nicht gescannt werden.", "Internal, local, or malformed addresses cannot be scanned."))
 
     try:
-        ascii_host = host.encode("idna").decode("ascii")
-    except UnicodeError as exc:
+        ascii_host = idna.encode(host, uts46=True).decode("ascii")
+    except (idna.IDNAError, UnicodeError) as exc:
         raise ScanValidationError(_msg(lang, "Ungültiger Domainname.", "Invalid domain name.")) from exc
 
     try:
@@ -173,9 +176,22 @@ def _build_pinned_request_url(url: str, validated_ip: str, ascii_host: str) -> t
     return pinned, host_header
 
 
-def extract_visible_text_from_html(html: str, max_chars: int = 12_000) -> tuple[str, str, bool]:
-    """Extract ALL visible text from HTML (including divs, spans, short headings) without dropping copy (fixes CR-2!).
+BLOCK_TAGS = frozenset(
+    {
+        "address", "article", "aside", "blockquote", "caption", "dd", "details",
+        "dialog", "div", "dl", "dt", "fieldset", "figcaption", "figure", "footer",
+        "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hgroup", "hr",
+        "li", "main", "nav", "ol", "option", "p", "pre", "section", "summary",
+        "table", "tbody", "td", "tfoot", "th", "thead", "tr", "ul",
+    }
+)
 
+
+def extract_visible_text_from_html(html: str, max_chars: int = 12_000) -> tuple[str, str, bool]:
+    """Extract ALL visible text from HTML (including nav, footer, divs, spans, headings) preserving inline tags.
+
+    Inserts line breaks ONLY around block elements & <br> so inline markup like
+    CO<sub>2</sub>-neutral or <strong>nicht</strong> klimaneutral never breaks mid-sentence (fixes C-1!).
     Returns (title, extracted_text, was_truncated).
     """
     soup = BeautifulSoup(html, "html.parser")
@@ -185,16 +201,23 @@ def extract_visible_text_from_html(html: str, max_chars: int = 12_000) -> tuple[
     if md and md.get("content"):
         meta_desc = str(md["content"]).strip()
 
-    for tag in soup(["script", "style", "noscript", "svg", "iframe", "template", "nav", "footer"]):
+    for tag in soup(["script", "style", "noscript", "svg", "iframe", "template", "head"]):
         tag.decompose()
 
-    raw_text = soup.get_text("\n", strip=True)
+    for br in soup.find_all("br"):
+        br.replace_with("\n")
+
+    for tag in soup.find_all(BLOCK_TAGS):
+        tag.insert_before("\n")
+        tag.insert_after("\n")
+
+    raw_text = soup.get_text("")
     lines: list[str] = []
     seen: set[str] = set()
 
     def _add(line: str) -> None:
-        cleaned = re.sub(r"\s+", " ", line).strip()
-        if len(cleaned) < 3:
+        cleaned = re.sub(r"[ \t\r\f\v]+", " ", line).strip()
+        if not cleaned or not any(ch.isalnum() for ch in cleaned):
             return
         norm = cleaned.lower()
         if norm in seen:
@@ -295,7 +318,7 @@ async def fetch_url_text(
         raise
     except (TimeoutError, httpx.TimeoutException) as exc:
         raise UrlFetchError(_msg(lang, "Zeitüberschreitung beim Abrufen der Zielseite (max. 10 Sekunden).", "Timed out while fetching target URL (max 10s).")) from exc
-    except (httpx.HTTPError, UnicodeError, ValueError, OSError) as exc:
+    except (httpx.InvalidURL, httpx.HTTPError, UnicodeError, ValueError, OSError) as exc:
         raise UrlFetchError(_msg(lang, "Zielseite konnte nicht abgerufen werden.", "Target page could not be fetched.")) from exc
 
     if not raw_chunks:
@@ -426,6 +449,20 @@ def segment_candidate_claims(text: str, max_claims: int = 12) -> tuple[list[Clai
     return chosen, total
 
 
+def _local_context_window(full_text: str, start: int, end: int, window_chars: int = 2400) -> str:
+    """Return a surrounding window centered on the claim so proof near later claims is visible to reax-1.5 (fixes m-6)."""
+    if len(full_text) <= window_chars:
+        return full_text
+    mid = (max(0, start) + max(0, end)) // 2
+    half = window_chars // 2
+    lo = max(0, mid - half)
+    hi = lo + window_chars
+    if hi > len(full_text):
+        hi = len(full_text)
+        lo = max(0, hi - window_chars)
+    return full_text[lo:hi]
+
+
 def build_reax_payload(claim_text: str, surrounding_context: str, model: str) -> dict[str, Any]:
     """Build a 3-question Decision Models /v1/systemone payload for reax-1.5 EU-TEE."""
     return {
@@ -495,7 +532,8 @@ async def score_claim_reax(
             status_code=503,
         )
 
-    payload = build_reax_payload(claim.text, full_context, settings.dm_model)
+    local_ctx = _local_context_window(full_context, claim.start, claim.end, window_chars=2400)
+    payload = build_reax_payload(claim.text, local_ctx, settings.dm_model)
     url = f"{settings.dm_api_base}/v1/systemone"
     headers = {
         "Authorization": f"Bearer {settings.dm_api_key}",
@@ -768,19 +806,31 @@ async def run_empco_scan(
     }
     complete = (len(findings) >= total_sentences) and (not source_truncated)
 
+    partial_suffix_en = " (Partial Check — source truncated)" if source_truncated else " (Partial Check)"
+    partial_suffix_de = " (Teilprüfung — Quelle gekürzt)" if source_truncated else " (Teilprüfung)"
+
     if counts["high_risk"] > 0:
         overall_level = "high_risk"
-        overall_label = "High Risk — Review Required" if lang == "en" else "Hochrisiko — vor Veröffentlichung prüfen"
+        base_lbl = "High Risk — Review Required" if lang == "en" else "Hochrisiko — vor Veröffentlichung prüfen"
+        overall_label = base_lbl + ("" if complete else (partial_suffix_en if lang == "en" else partial_suffix_de))
     elif counts["evidence_needed"] > 0:
         overall_level = "evidence_needed"
-        overall_label = "Substantiation Needed" if lang == "en" else "Belege / Eingrenzung erforderlich"
+        base_lbl = "Substantiation Needed" if lang == "en" else "Belege / Eingrenzung erforderlich"
+        overall_label = base_lbl + ("" if complete else (partial_suffix_en if lang == "en" else partial_suffix_de))
     elif not complete:
         overall_level = "evidence_needed"
-        overall_label = (
-            f"Partial Check ({len(findings)} of {total_sentences} segments): no risks in checked portion"
-            if lang == "en"
-            else f"Teilprüfung ({len(findings)} von {total_sentences} Abschnitten): keine Signale im geprüften Teil"
-        )
+        if source_truncated:
+            overall_label = (
+                f"Partial Check (source truncated, {len(findings)} of {total_sentences} segments): no risks in checked portion"
+                if lang == "en"
+                else f"Teilprüfung (Quelle gekürzt, {len(findings)} von {total_sentences} Abschnitten): keine Signale im geprüften Teil"
+            )
+        else:
+            overall_label = (
+                f"Partial Check ({len(findings)} of {total_sentences} segments): no risks in checked portion"
+                if lang == "en"
+                else f"Teilprüfung ({len(findings)} von {total_sentences} Abschnitten): keine Signale im geprüften Teil"
+            )
     else:
         overall_level = "low_risk"
         overall_label = "No Critical EmpCo Flags Detected" if lang == "en" else "Keine kritischen EmpCo-Signale erkannt"
@@ -796,6 +846,7 @@ async def run_empco_scan(
         "coverage": {
             "checked": len(findings),
             "total": total_sentences,
+            "max_claims": max_claims,
             "complete": complete,
             "truncated": source_truncated,
         },
