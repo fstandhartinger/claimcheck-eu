@@ -13,7 +13,7 @@ from urllib.parse import urljoin, urlparse, urlunparse
 
 import httpx
 import idna
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, Comment, NavigableString
 
 from app.config import Settings
 from app.content import EMPCO_CRITERIA
@@ -135,9 +135,13 @@ def validate_public_url(raw_url: str, lang: str = "de") -> tuple[str, str, str]:
         raise ScanValidationError(_msg(lang, "Interne, lokale oder ungültige Adressen können nicht gescannt werden.", "Internal, local, or malformed addresses cannot be scanned."))
 
     try:
-        ascii_host = idna.encode(host, uts46=True).decode("ascii")
-    except (idna.IDNAError, UnicodeError) as exc:
-        raise ScanValidationError(_msg(lang, "Ungültiger Domainname.", "Invalid domain name.")) from exc
+        ipaddress.ip_address(host)
+        ascii_host = host
+    except ValueError:
+        try:
+            ascii_host = idna.encode(host, uts46=True).decode("ascii")
+        except (idna.IDNAError, UnicodeError) as exc:
+            raise ScanValidationError(_msg(lang, "Ungültiger Domainname.", "Invalid domain name.")) from exc
 
     try:
         infos = socket.getaddrinfo(ascii_host, port or (443 if parsed.scheme == "https" else 80), proto=socket.IPPROTO_TCP)
@@ -201,8 +205,18 @@ def extract_visible_text_from_html(html: str, max_chars: int = 12_000) -> tuple[
     if md and md.get("content"):
         meta_desc = str(md["content"]).strip()
 
-    for tag in soup(["script", "style", "noscript", "svg", "iframe", "template", "head"]):
+    for tag in soup(["script", "style", "noscript", "svg", "iframe", "template", "title"]):
         tag.decompose()
+
+    # Remove HTML comments and collapse source line-wraps inside text nodes outside <pre> (fixes MA-A!)
+    for node in list(soup.descendants):
+        if isinstance(node, Comment):
+            node.extract()
+        elif isinstance(node, NavigableString):
+            if node.find_parent("pre") is None:
+                collapsed = re.sub(r"\s+", " ", str(node))
+                if collapsed != str(node):
+                    node.replace_with(collapsed)
 
     for br in soup.find_all("br"):
         br.replace_with("\n")

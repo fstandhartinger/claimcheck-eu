@@ -495,7 +495,8 @@
     if (!folderFilterSel) return;
     const val = folderFilterSel.value || "";
     const totalPages = Number(folderFilterSel.dataset.totalPages || "1");
-    if (fromUserChange && totalPages > 1) {
+    const q = new URLSearchParams(window.location.search);
+    if (fromUserChange && (totalPages > 1 || q.has("folder") || q.has("page"))) {
       window.location.href = val ? `/workspace?folder=${encodeURIComponent(val)}` : "/workspace";
       return;
     }

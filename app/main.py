@@ -262,8 +262,10 @@ def create_app(
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         async def _retention_loop() -> None:
+            delay = 60
             while True:
-                await asyncio.sleep(6 * 3600)
+                await asyncio.sleep(delay)
+                delay = 6 * 3600
                 try:
                     if cfg.stripe_secret_key:
                         for ws in db.list_live_workspaces():
@@ -274,6 +276,9 @@ def create_app(
                                 if not new_plan:
                                     new_status = "canceled"
                                 db.update_workspace_subscription(ws["id"], status=new_status, plan=new_plan)
+                except Exception:
+                    logger.warning("retention_reconcile_error")
+                try:
                     db.purge_expired_records()
                 except Exception:
                     logger.warning("retention_purge_error")
@@ -375,7 +380,8 @@ def create_app(
                         )
                         if rsch.status_code == 200:
                             for c in rsch.json().get("data") or []:
-                                if c.get("id"):
+                                # MA-C fix: exact case-insensitive email match prevents Stripe token-substring collisions!
+                                if c.get("id") and str(c.get("email") or "").strip().lower() == norm:
                                     customers_by_id[str(c["id"])] = c
                     except httpx.HTTPError:
                         pass
@@ -390,7 +396,7 @@ def create_app(
                     )
                     if rc.status_code == 200:
                         for c in rc.json().get("data") or []:
-                            if c.get("id"):
+                            if c.get("id") and str(c.get("email") or "").strip().lower() == norm:
                                 customers_by_id[str(c["id"])] = c
 
                 # Collect matching ClaimCheck EU subscriptions, preferring active/trialing over past_due
@@ -755,7 +761,7 @@ def create_app(
                 else:
                     r["coverage_label"] = f"Teilprüfung ({cov_c}/{cov_t})"
             else:
-                r["coverage_label"] = "Vollständig" if (is_complete and not is_trunc) else "Teilprüfung"
+                r["coverage_label"] = "Nicht erfasst"
             r["coverage_is_partial"] = (not is_complete) or is_trunc
 
         showing_from = offset + 1 if reviews else 0
@@ -855,10 +861,14 @@ def create_app(
                 db.update_workspace_subscription(ws["id"], status=st, plan=plan)
                 ws = db.get_workspace(ws["id"]) or ws
 
-        # M-1 fix: ALWAYS query Stripe (case-insensitive + exact casing) when no local workspace OR local workspace is not live!
-        if not ws or not ws.get("stripe_subscription_id") or ws.get("subscription_status") not in {"active", "trialing", "past_due"}:
+        # M-1 fix: query Stripe whenever no local workspace OR local workspace is not active/trialing (incl. past_due with newer active sub!)
+        if not ws or not ws.get("stripe_subscription_id") or ws.get("subscription_status") not in {"active", "trialing"}:
             recovered = await _lookup_stripe_workspace_by_email(raw_email)
-            if recovered:
+            if recovered and (
+                not ws
+                or ws.get("subscription_status") not in {"active", "trialing", "past_due"}
+                or recovered.get("subscription_status") in {"active", "trialing"}
+            ):
                 ws = recovered
 
         if not ws or not ws.get("stripe_subscription_id") or ws.get("subscription_status") not in {"active", "trialing", "past_due"}:
@@ -1420,7 +1430,7 @@ def create_app(
                     else f"Teilprüfung ({cov_c}/{cov_t}{', gekürzt' if is_trunc else ''})"
                 )
             else:
-                cov_str = "Vollständig" if (is_complete and not is_trunc) else "Teilprüfung"
+                cov_str = "Nicht erfasst"
             writer.writerow(
                 [
                     csv_safe_cell(r["id"]),

@@ -541,3 +541,69 @@ def test_r4_m2_unbounded_csv_pagination_m3_truncation_m1_past_due_and_paid_race(
     assert paid_codes.count(200) == 3
     assert paid_codes.count(429) == 7
     assert c.app.state.db.get_workspace(ws["id"])["used_this_month"] == 2500
+
+
+def test_r5_cra_unclosed_head_maa_line_wraps_and_mac_search_exact_email(tmp_path: Path) -> None:
+    # CR-A: HTML page omitting optional </head> must NEVER drop <body>!
+    unclosed_head = (
+        "<!DOCTYPE html><html lang=de><head><meta charset=utf-8><title>Test Shop</title>"
+        '<meta name="description" content="Schuhe und Taschen online kaufen">'
+        "<body><h1>Unser Sneaker</h1><p>Unser Versand ist 100 % klimaneutral.</p></body></html>"
+    )
+    _, extracted_uh, trunc_uh = extract_visible_text_from_html(unclosed_head)
+    assert not trunc_uh
+    assert "Unser Versand ist 100 % klimaneutral." in extracted_uh
+    assert "Unser Sneaker" in extracted_uh
+
+    # MA-A: Source line wraps inside HTML text nodes collapse to spaces (never split sentences mid-negation!)
+    wrapped_html = (
+        "<html><body>"
+        "<p>Wir sind <strong>nicht</strong>\nklimaneutral und werben auch nicht\ndamit.</p>"
+        "<p>\nDieses Produkt ist nicht\nklimaneutral.\n</p>"
+        "<!-- hidden comment klimaneutral -->"
+        "</body></html>"
+    )
+    _, extracted_wr, _ = extract_visible_text_from_html(wrapped_html)
+    assert "Wir sind nicht klimaneutral und werben auch nicht damit." in extracted_wr
+    assert "Dieses Produkt ist nicht klimaneutral." in extracted_wr
+    assert "hidden comment" not in extracted_wr
+
+    # MA-C: Stripe Customer Search substring match (max.mueller@example.org) MUST NOT grant access to mueller@example.org!
+    sent_mails: list[dict[str, Any]] = []
+
+    def mail_handler(request: httpx.Request) -> httpx.Response:
+        sent_mails.append(json.loads(request.content.decode()))
+        return httpx.Response(200, json={"id": "m_mac"})
+
+    def stripe_substring_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/customers/search":
+            # Simulates Stripe substring/token match returning max.mueller@example.org for mueller@example.org
+            return httpx.Response(200, json={"data": [{"id": "cus_victim", "email": "max.mueller@example.org"}]})
+        if request.url.path == "/v1/customers":
+            return httpx.Response(200, json={"data": []})
+        if request.url.path == "/v1/subscriptions":
+            return httpx.Response(
+                200,
+                json={"data": [{"id": "sub_victim", "status": "active", "items": {"data": [{"price": {"id": "price_1Urc1rCozVR51OgaDP97MCB8"}}]}}]},
+            )
+        return httpx.Response(404, json={"error": "not_found"})
+
+    cfg = Settings(
+        dm_api_key="test-key",
+        stripe_secret_key="sk_test_dummy",
+        resend_api_key="re_test_dummy",
+        db_path=str(tmp_path / "mac.db"),
+        database_url="",
+        base_url="https://greenclaims.app.mintapis.com",
+    )
+    app = create_app(
+        cfg,
+        dm_transport=_make_dm_mock_transport(),
+        stripe_transport=httpx.MockTransport(stripe_substring_handler),
+        mail_transport=httpx.MockTransport(mail_handler),
+    )
+    client = TestClient(app)
+    r = client.post("/api/workspace/magic-link", json={"email": "mueller@example.org"})
+    assert r.status_code == 200
+    assert len(sent_mails) == 0
+    assert app.state.db.find_workspace_by_email("mueller@example.org") is None
