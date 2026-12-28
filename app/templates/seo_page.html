@@ -1,0 +1,98 @@
+{% extends "base.html" %}
+{% set is_en = (lang == 'en') %}
+
+{% block content %}
+<section class="hero">
+  <div class="container">
+    <div class="hero-copy">
+      <span class="eyebrow">{{ seo_page.eyebrow }}</span>
+      <h1>{{ seo_page.h1 }}</h1>
+      <p class="hero-lead">{{ seo_page.lead }}</p>
+    </div>
+
+    {% include "partials/scanner_widget.html" %}
+  </div>
+</section>
+
+<section class="section">
+  <div class="container narrow prose-block">
+    {% for sec in seo_page.sections %}
+      <h2>{{ sec.h2 }}</h2>
+      {% if sec.body %}
+        <p>{{ sec.body }}</p>
+      {% endif %}
+      {% if sec.bullets %}
+        <ul class="prose-list">
+          {% for b in sec.bullets %}
+            <li>{{ b }}</li>
+          {% endfor %}
+        </ul>
+      {% endif %}
+    {% endfor %}
+
+    <div class="legal-callout">
+      {% if is_en %}
+        <strong>Important Legal Boundary:</strong> ClaimCheck EU is a technical preflight and review-workflow tool aligned to adopted <strong>EU Directive (EU) 2024/825 (EmpCo)</strong>, kept strictly distinct from the separate Green Claims legislative proposal (COM(2023) 166). It does not provide legal advice or compliance certification; human/legal sign-off is always required.
+      {% else %}
+        <strong>Wichtiger Hinweis zur Einordnung:</strong> ClaimCheck EU ist ein technisches Vorprüf- und Workflow-Werkzeug auf Basis der geltenden <strong>EU-EmpCo-Richtlinie (EU) 2024/825</strong> (getrennt vom separaten Green-Claims-Richtlinienvorschlag COM(2023) 166). Der Report stellt keine Rechtsberatung dar; die finale Freigabe erfolgt stets durch Mensch bzw. Rechtsberatung.
+      {% endif %}
+    </div>
+  </div>
+</section>
+
+<div class="container">
+  {% include "partials/pricing_section.html" %}
+</div>
+
+<section id="comparison" class="section bg-subtle">
+  <div class="container">
+    <div class="section-head">
+      <span class="eyebrow">{{ 'Verified Comparison' if is_en else 'Verifizierter Vergleich' }}</span>
+      <h2>{{ 'How ClaimCheck EU compares to alternatives' if is_en else 'ClaimCheck EU im Marktvergleich' }}</h2>
+    </div>
+    <div class="table-wrap">
+      <table class="compare-table">
+        <thead>
+          <tr>
+            <th>{{ 'Tool' if is_en else 'Anbieter' }}</th>
+            <th>{{ 'Pricing' if is_en else 'Preismodell' }}</th>
+            <th>{{ 'Self-Serve' if is_en else 'Sofort-Start' }}</th>
+            <th>{{ 'Agency & Workflow' if is_en else 'Agentur- & Workflow-Fokus' }}</th>
+            <th>{{ 'Privacy / Architecture' if is_en else 'Datenschutz / Architektur' }}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in competitor_rows %}
+          <tr class="{{ 'row-highlight' if row.highlight == '1' else '' }}">
+            <td><strong>{{ row.name }}</strong></td>
+            <td>{{ row.price }}</td>
+            <td>{{ row.self_serve }}</td>
+            <td>{{ row.agency }}</td>
+            <td>{{ row.privacy }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+{% if faqs %}
+<section id="faq" class="section">
+  <div class="container narrow">
+    <div class="section-head">
+      <span class="eyebrow">FAQ</span>
+      <h2>{{ 'Frequently Asked Questions' if is_en else 'Häufige Fragen' }}</h2>
+    </div>
+    <div class="faq-list">
+      {% for faq in faqs %}
+      <details class="faq-item" {{ 'open' if loop.first else '' }}>
+        <summary>{{ faq.q }}</summary>
+        <p>{{ faq.a }}</p>
+      </details>
+      {% endfor %}
+    </div>
+  </div>
+</section>
+{% endif %}
+{% endblock %}

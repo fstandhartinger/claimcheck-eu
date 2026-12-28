@@ -1,0 +1,139 @@
+{% set is_en = (lang == 'en') %}
+<section id="scanner" class="scanner-card" aria-label="{{ 'EU-EmpCo Instant Scanner' if is_en else 'EU-EmpCo Sofort-Scanner' }}">
+  <div class="scanner-top">
+    <div class="tab-bar" role="tablist" aria-label="{{ 'Input Mode' if is_en else 'Eingabemodus' }}">
+      <button type="button" role="tab" class="tab-btn {{ 'active' if default_tab == 'text' else '' }}" data-tab="text" aria-selected="{{ 'true' if default_tab == 'text' else 'false' }}">
+        {{ 'Product / Ad Copy' if is_en else 'Produkt- / Werbetext' }}
+      </button>
+      <button type="button" role="tab" class="tab-btn {{ 'active' if default_tab == 'url' else '' }}" data-tab="url" aria-selected="{{ 'true' if default_tab == 'url' else 'false' }}">
+        {{ 'Scan Shop URL' if is_en else 'Shop-URL scannen' }}
+      </button>
+    </div>
+
+    <div class="free-meter" id="free-meter">
+      {% if workspace %}
+        <span class="pill pill-emerald">
+          {{ workspace.plan | upper }} · {{ workspace.used_this_month }} / {{ workspace.monthly_quota }} {{ 'used' if is_en else 'genutzt' }}
+        </span>
+      {% else %}
+        <span class="pill pill-neutral" id="free-meter-text">
+          {% if is_en %}
+            Free (0 login): <strong>{{ free_remaining.text }}</strong> text · <strong>{{ free_remaining.url }}</strong> URL left
+          {% else %}
+            Kostenlos (0 Login): <strong>{{ free_remaining.text }}</strong> Texte · <strong>{{ free_remaining.url }}</strong> URL frei
+          {% endif %}
+        </span>
+      {% endif %}
+    </div>
+  </div>
+
+  <form id="scan-form" data-default-tab="{{ default_tab }}" data-default-example="{{ default_example }}" novalidate>
+    <div class="tab-panel {{ 'active' if default_tab == 'text' else '' }}" data-panel="text">
+      <div class="example-row">
+        <span class="example-label">{{ '1-click example:' if is_en else '1-Klick-Beispiel:' }}</span>
+        {% if is_en %}
+          <button type="button" class="chip-btn" data-example="en_high_risk">Eco Sneaker (High Risk)</button>
+          <button type="button" class="chip-btn" data-example="en_balanced">Scoped Factual Copy</button>
+        {% else %}
+          <button type="button" class="chip-btn" data-example="de_high_risk">Bio-Sneaker (Hochrisiko)</button>
+          <button type="button" class="chip-btn" data-example="de_klimaneutral">Klimaneutral &amp; Eigen-Siegel</button>
+          <button type="button" class="chip-btn" data-example="de_balanced">Differenziert &amp; belegorientiert</button>
+        {% endif %}
+      </div>
+
+      <label for="copy-input" class="sr-only">{{ 'Paste product or marketing copy' if is_en else 'Produkt- oder Werbetext einfügen' }}</label>
+      <textarea
+        id="copy-input"
+        name="text"
+        rows="5"
+        maxlength="12000"
+        placeholder="{{ 'Paste product description, landing page copy, or ad text (DE or EN)...' if is_en else 'Produktbeschreibung, Shop-Text oder Werbeanzeige hier einfügen (DE oder EN)...' }}"
+      >{{ examples[default_example].text if default_tab == 'text' and default_example in examples else '' }}</textarea>
+    </div>
+
+    <div class="tab-panel {{ 'active' if default_tab == 'url' else '' }}" data-panel="url">
+      <label for="url-input" class="field-label">{{ 'Public product or category URL (https://...)' if is_en else 'Öffentliche Produkt-, Kategorie- oder Shop-URL (https://...)' }}</label>
+      <input
+        id="url-input"
+        name="url"
+        type="url"
+        inputmode="url"
+        placeholder="https://shop-beispiel.de/produkt/sneaker"
+        autocomplete="off"
+      >
+      <p class="field-hint">
+        {% if is_en %}
+          Reads visible public product copy safely (max 8s, zero-retention, never bypasses logins).
+        {% else %}
+          Liest sichtbare öffentliche Produkt- und Werbetexte sicher aus (max. 8 s, Zero-Retention, kein Login-Zugriff).
+        {% endif %}
+      </p>
+    </div>
+
+    <div class="scanner-actions">
+      <button type="submit" id="scan-submit" class="btn btn-primary btn-lg">
+        <span class="btn-label">{{ 'Run Free EU-EmpCo Check' if is_en else 'Jetzt kostenlos auf EU-EmpCo prüfen' }}</span>
+        <span class="btn-spinner" aria-hidden="true"></span>
+      </button>
+      <div class="trust-inline">
+        <span>🔒 {{ 'EU-TEE (reax-1.5) · Zero-Retention' if is_en else 'EU-TEE (reax-1.5) · Zero-Retention' }}</span>
+        <span>⚖️ {{ 'Preflight tool, not legal advice' if is_en else 'Vorprüfung, keine Rechtsberatung' }}</span>
+      </div>
+    </div>
+  </form>
+
+  <div id="scan-error" class="alert-box alert-error hidden" role="alert"></div>
+
+  <div id="scan-result" class="scan-result hidden" aria-live="polite">
+    <div class="result-header">
+      <div>
+        <span id="overall-badge" class="traffic-badge"></span>
+        <h3 id="overall-title"></h3>
+      </div>
+      <div class="export-actions">
+        <button type="button" id="btn-export-csv" class="btn btn-sm btn-secondary">
+          {{ 'Download CSV Checklist' if is_en else 'CSV-Prüfliste laden' }}
+        </button>
+        <button type="button" id="btn-copy-md" class="btn btn-sm btn-secondary">
+          {{ 'Copy Markdown Protocol' if is_en else 'Markdown-Protokoll kopieren' }}
+        </button>
+      </div>
+    </div>
+
+    <div class="kpi-strip">
+      <div class="kpi kpi-red">
+        <strong id="kpi-high">0</strong>
+        <span>{{ 'High Risk' if is_en else 'Hochrisiko' }}</span>
+      </div>
+      <div class="kpi kpi-amber">
+        <strong id="kpi-evidence">0</strong>
+        <span>{{ 'Evidence Missing' if is_en else 'Beleg fehlt' }}</span>
+      </div>
+      <div class="kpi kpi-green">
+        <strong id="kpi-low">0</strong>
+        <span>{{ 'Low Risk' if is_en else 'Unkritisch' }}</span>
+      </div>
+      <div class="kpi kpi-meta">
+        <strong id="kpi-latency">—</strong>
+        <span id="kpi-engine">reax-1.5 · EU-TEE</span>
+      </div>
+    </div>
+
+    <div class="highlight-box">
+      <div class="highlight-head">{{ 'Marked Passages in Analyzed Copy' if is_en else 'Markierte Fundstellen im geprüften Text' }}</div>
+      <div id="highlighted-copy" class="highlighted-copy"></div>
+    </div>
+
+    <div id="findings-list" class="findings-list"></div>
+
+    <div class="result-legal-note" id="result-legal-note"></div>
+
+    <div class="result-upgrade-banner">
+      <div>
+        <strong>{{ 'Need to preflight a whole shop or multiple client catalogues?' if is_en else 'Ganzen Online-Shop oder mehrere Kunden-Kataloge vorprüfen?' }}</strong>
+        <p>{{ 'Unlock 500 checks/mo (€29 net) or Multi-Client Agency Workspaces + 2,500 checks/mo (€79 net) in 1 click.' if is_en else 'Ab 29 €/Mo netto (500 Prüfungen) oder 79 €/Mo netto im Agentur-Plan mit Multi-Client-Workspaces & Freigabe-Protokoll.' }}</p>
+      </div>
+      <a href="#pricing" class="btn btn-primary">{{ 'See Plans & Checkout' if is_en else 'Zu den Plänen' }}</a>
+    </div>
+  </div>
+</section>

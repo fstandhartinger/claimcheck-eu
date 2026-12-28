@@ -1,0 +1,112 @@
+{% extends "base.html" %}
+
+{% block content %}
+<section class="section">
+  <div class="container">
+    <div class="section-head left">
+      <span class="eyebrow">Shop- &amp; Agentur-Workspace</span>
+      <h1>Multi-Client EmpCo-Prüfqueue &amp; Freigabe-Protokoll</h1>
+    </div>
+
+    {% if not workspace %}
+      <div class="workspace-locked-card">
+        <h2>Aktives Shop- oder Agentur-Abo erforderlich</h2>
+        <p>
+          Im Workspace verwalten Sie getrennte Kunden-Ordner (Multi-Client), prüfen mehrere Produkttexte als Serie im Batch,
+          pflegen den Freigabe-Status (Offen → Rechtsprüfung → Freigegeben) und exportieren das vollständige Prüfprotokoll als CSV.
+          Nach dem Stripe Checkout werden Sie automatisch hierher weitergeleitet.
+        </p>
+        <div class="locked-actions">
+          <a href="/#pricing" class="btn btn-primary">Shop-Plan (29 €/Mo) oder Agentur-Plan (79 €/Mo) wählen</a>
+          <a href="/#scanner" class="btn btn-secondary">Erst kostenlos testen</a>
+        </div>
+      </div>
+    {% else %}
+      {% if welcome %}
+      <div class="alert-box alert-success">
+        Willkommen im ClaimCheck EU Workspace ({{ workspace.plan | upper }})! Ihr Abo ist aktiv ({{ workspace.monthly_quota }} Prüfungen/Monat).
+      </div>
+      {% endif %}
+
+      <div class="ws-summary-bar">
+        <div><strong>Plan:</strong> {{ workspace.plan | upper }}</div>
+        <div><strong>Kontingent ({{ workspace.quota_month }}):</strong> {{ workspace.used_this_month }} / {{ workspace.monthly_quota }}</div>
+        <div><a href="/api/workspace/export.csv" class="btn btn-sm btn-secondary">Prüfprotokoll als CSV laden</a></div>
+      </div>
+
+      <div class="ws-grid">
+        <div class="ws-card">
+          <h3>Kunden-Workspaces</h3>
+          <ul class="client-list" id="client-list">
+            {% for c in clients %}
+            <li><strong>{{ c.client_name }}</strong> {% if c.domain_hint %}<span>({{ c.domain_hint }})</span>{% endif %}</li>
+            {% endfor %}
+          </ul>
+          <form id="add-client-form" class="inline-form">
+            <input type="text" name="client_name" placeholder="Neuer Kunden-Shop (z. B. AlpenOutdoor GmbH)" required minlength="2">
+            <input type="text" name="domain_hint" placeholder="Domain (optional)">
+            <button type="submit" class="btn btn-sm btn-primary">Ordner anlegen</button>
+          </form>
+        </div>
+
+        <div class="ws-card">
+          <h3>Serien-Batch-Prüfung (CMS / Produktliste)</h3>
+          <form id="batch-scan-form">
+            <label class="field-label" for="ws-client-select">Kunden-Ordner</label>
+            <select id="ws-client-select" name="client_folder_id">
+              {% for c in clients %}
+              <option value="{{ c.id }}">{{ c.client_name }}</option>
+              {% endfor %}
+            </select>
+            <label class="field-label" for="batch-input">Ein Produkttext pro Zeile (Format: <code>SKU / Titel | Produkttext</code>)</label>
+            <textarea id="batch-input" rows="5" placeholder="SKU-101 Sneaker | 100 % klimaneutral dank Waldschutz-Kompensation.&#10;SKU-102 Karton | Versandkarton aus 85 % FSC-Mix Altpapier."></textarea>
+            <button type="submit" class="btn btn-primary">Batch gegen EU-EmpCo prüfen</button>
+          </form>
+          <div id="batch-output" class="batch-output"></div>
+        </div>
+      </div>
+
+      <div class="ws-card" style="margin-top: 1.5rem;">
+        <h3>Prüf- &amp; Freigabe-Protokoll (Zero-Retention: nur Metadaten &amp; Zähler gespeichert)</h3>
+        <div class="table-wrap">
+          <table class="compare-table">
+            <thead>
+              <tr>
+                <th>Bezeichnung</th>
+                <th>Quelle</th>
+                <th>Hochrisiko</th>
+                <th>Beleg fehlt</th>
+                <th>Unkritisch</th>
+                <th>Status</th>
+                <th>Aktualisiert (UTC)</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for r in reviews %}
+              <tr>
+                <td><strong>{{ r.item_label }}</strong></td>
+                <td>{{ r.source_kind }}</td>
+                <td>{{ r.high_risk_count }}</td>
+                <td>{{ r.evidence_count }}</td>
+                <td>{{ r.low_risk_count }}</td>
+                <td>
+                  <select class="review-status-select" data-review-id="{{ r.id }}">
+                    <option value="open" {{ 'selected' if r.status == 'open' else '' }}>Offen</option>
+                    <option value="legal_review" {{ 'selected' if r.status == 'legal_review' else '' }}>Rechtsprüfung</option>
+                    <option value="revised" {{ 'selected' if r.status == 'revised' else '' }}>Überarbeitet</option>
+                    <option value="approved" {{ 'selected' if r.status == 'approved' else '' }}>Freigegeben</option>
+                  </select>
+                </td>
+                <td>{{ r.updated_at }}</td>
+              </tr>
+              {% else %}
+              <tr><td colspan="7">Noch keine Prüfungen protokolliert. Starten Sie oben eine Batch-Prüfung.</td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}

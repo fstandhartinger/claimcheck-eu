@@ -1,0 +1,136 @@
+{% extends "base.html" %}
+
+{% block content %}
+<section class="section">
+  <div class="container narrow prose-block">
+    {% if legal_kind == 'impressum' %}
+      <span class="eyebrow">Rechtliches</span>
+      <h1>Impressum</h1>
+      <p><strong>Stand:</strong> 28. Dezember 2026</p>
+
+      <h2>Angaben gemäß § 5 DDG</h2>
+      <p>
+        productivity-boost.com Betriebs UG (haftungsbeschränkt) &amp; Co. KG<br>
+        Reichenberger Str. 2<br>
+        94036 Passau<br>
+        Deutschland
+      </p>
+      <p>ClaimCheck EU ist ein Angebot der productivity-boost.com Betriebs UG (haftungsbeschränkt) &amp; Co. KG.</p>
+
+      <h2>Vertretung</h2>
+      <p>
+        Die Gesellschaft wird vertreten durch ihre persönlich haftende Gesellschafterin, die productivity-boost.com UG (haftungsbeschränkt),
+        Sitz Passau, Amtsgericht Passau, HRB 8453. Diese wird vertreten durch ihren Geschäftsführer Florian Standhartinger.
+      </p>
+
+      <h2>Kontakt</h2>
+      <p>
+        E-Mail: <a href="mailto:info@decisionmodels.io">info@decisionmodels.io</a><br>
+        Telefon: +49 178 1981631
+      </p>
+
+      <h2>Registereintrag</h2>
+      <p>
+        Kommanditgesellschaft, Sitz Passau<br>
+        Registergericht: Amtsgericht Passau<br>
+        Registernummer: HRA 12725
+      </p>
+
+      <h2>Umsatzsteuer-Identifikationsnummer</h2>
+      <p>Umsatzsteuer-Identifikationsnummer gemäß § 27a UStG: DE296812612</p>
+
+      <h2>Verantwortlich gemäß § 18 Abs. 2 MStV</h2>
+      <p>Florian Standhartinger, Reichenberger Str. 2, 94036 Passau</p>
+
+      <h2>Verbraucherstreitbeilegung</h2>
+      <p>Wir sind nicht verpflichtet und nicht bereit, an Streitbeilegungsverfahren vor einer Verbraucherschlichtungsstelle teilzunehmen.</p>
+
+      <h2>Hinweis zu Marken &amp; Rechtsberatung</h2>
+      <p>
+        ClaimCheck EU nutzt die Jev-kompatible Decision Models API (<code>reax-1.5</code>). Jev ist eine Marke der TypeSafe AI;
+        es besteht keine Verbundenheit mit TypeSafe AI. ClaimCheck EU ist ein technisches Vorprüf-Werkzeug und erbringt keine Rechtsberatung im Sinne des RDG.
+      </p>
+
+    {% elif legal_kind == 'datenschutz' %}
+      <span class="eyebrow">DSGVO &amp; Zero-Retention</span>
+      <h1>Datenschutzerklärung</h1>
+      <p><strong>Stand:</strong> 28. Dezember 2026</p>
+
+      <h2>1. Verantwortlicher</h2>
+      <p>
+        productivity-boost.com Betriebs UG (haftungsbeschränkt) &amp; Co. KG, Reichenberger Str. 2, 94036 Passau,
+        E-Mail: <a href="mailto:info@decisionmodels.io">info@decisionmodels.io</a>.
+      </p>
+
+      <h2>2. Zero-Retention für Prüftexte &amp; Shop-URLs (EU-TEE Verarbeitung)</h2>
+      <p>
+        Eingereichte Produkt- und Werbetexte sowie abgerufene öffentliche Shop-Seiten werden ausschließlich im Arbeitsspeicher
+        verarbeitet, um die EU-EmpCo-Vorprüfung über das EU-TEE-Entscheidungsmodell <code>reax-1.5</code> (Decision Models EU-Tier)
+        durchzuführen. Es erfolgt <strong>keine dauerhafte Speicherung</strong> der Prüftexte in Datenbanken oder Anwendungs-Logs
+        und <strong>kein KI-Training</strong> auf Kundeninhalten. Rechtsgrundlage ist Art. 6 Abs. 1 lit. b DSGVO (Vertragserfüllung / vorvertragliche Maßnahme).
+      </p>
+
+      <h2>3. Missbrauchsschutz &amp; Rate-Limiting</h2>
+      <p>
+        Zur Begrenzung der kostenlosen Kontingente (1 URL / 3 Text-Checks pro 24 Stunden) wird im Arbeitsspeicher ein kryptografisch
+        gesalzener Kurz-Hash der Client-IP für maximal 24 Stunden vorgehalten; es werden keine Klartext-IPs dauerhaft in der Anwendungsdatenbank gespeichert (Art. 6 Abs. 1 lit. f DSGVO).
+      </p>
+
+      <h2>4. Zahlungsabwicklung über Stripe</h2>
+      <p>
+        Bei Abschluss eines Shop- oder Agentur-Abos erfolgt die Zahlungs- und Rechnungsabwicklung über Stripe Payments Europe, Ltd.
+        (Dublin, Irland). Zur Freischaltung des bezahlten Workspaces wird nach erfolgreicher Zahlung ein technisch notwendiges,
+        signiertes HttpOnly-Session-Cookie (<code>cc_ws</code>) gesetzt (Art. 6 Abs. 1 lit. b DSGVO).
+      </p>
+
+      <h2>5. Freiwillige, anonyme Funktionszähler</h2>
+      <p>
+        Nur wenn Sie im Footer aktiv zustimmen, werden vollständig anonyme, aggregierte Nutzungsereignisse ohne Cookies, ohne IP-Adressen
+        und ohne Prüftexte gezählt (Art. 6 Abs. 1 lit. a DSGVO). Ihre Einwilligung können Sie jederzeit im Footer widerrufen.
+      </p>
+
+      <h2>6. Betroffenenrechte</h2>
+      <p>
+        Sie haben das Recht auf Auskunft (Art. 15 DSGVO), Berichtigung (Art. 16), Löschung (Art. 17), Einschränkung (Art. 18),
+        Datenübertragbarkeit (Art. 20), Widerspruch (Art. 21) sowie Beschwerde bei einer Datenschutzaufsichtsbehörde (z. B. BayLDA).
+      </p>
+
+    {% else %}
+      <span class="eyebrow">B2B-Bedingungen &amp; AVV-Hinweis</span>
+      <h1>AGB &amp; AVV-Hinweis (Version CC-B2B-1.0 / CC-AVV-1.0)</h1>
+      <p><strong>Stand:</strong> 28. Dezember 2026</p>
+
+      <h2>1. Geltungsbereich (B2B)</h2>
+      <p>
+        Die kostenpflichtigen Pläne (Shop-Plan 29 €/Monat netto, Agentur-Plan 79 €/Monat netto) von ClaimCheck EU richten sich
+        ausschließlich an Unternehmer im Sinne des § 14 BGB, juristische Personen des öffentlichen Rechts oder öffentlich-rechtliche Sondervermögen.
+      </p>
+
+      <h2>2. Leistungsumfang — Vorprüf-Werkzeug, keine Rechtsberatung</h2>
+      <p>
+        ClaimCheck EU stellt ein softwaregestütztes Vorprüf- und Workflow-Werkzeug zur Identifikation potenziell kritischer
+        Umweltaussagen anhand der Richtlinie (EU) 2024/825 (EmpCo) bereit. Die Ausgabe dient der Arbeitsvorbereitung für Marketing,
+        E-Commerce und Rechtsabteilungen. <strong>ClaimCheck EU erbringt ausdrücklich keine Rechtsberatung</strong> und übernimmt keine
+        Gewähr für die rechtliche Zulässigkeit einzelner Werbeaussagen im Einzelfall. Es finden keine automatisierten rechtlichen
+        Einzelfallentscheidungen statt; die finale Freigabe liegt stets beim Kunden bzw. dessen Rechtsberatung.
+      </p>
+
+      <h2>3. Preise, Abrechnung &amp; Kündigung</h2>
+      <p>
+        Alle Preise verstehen sich netto zzgl. gesetzlicher Umsatzsteuer (bzw. EU-Reverse-Charge bei gültiger USt-IdNr.).
+        Die Abrechnung erfolgt monatlich im Voraus über Stripe Checkout. Das Abonnement ist jederzeit zum Ende des laufenden
+        Abrechnungsmonats kündbar.
+      </p>
+
+      <h2>4. Auftragsverarbeitung (AVV / DPA) &amp; EU-TEE Zero-Retention</h2>
+      <p>
+        Die Analyse von Texten und öffentlichen Shop-URLs erfolgt im Zero-Retention-Verfahren über das EU-TEE-Modell <code>reax-1.5</code>
+        (EU-Rechenzentren unter Decision Models DPA). Soweit Kunden über ClaimCheck EU ausnahmsweise personenbezogene Daten
+        verarbeiten möchten, gilt die Auftragsverarbeitungsvereinbarung gemäß Art. 28 DSGVO (DPA/AVV der productivity-boost.com
+        Betriebs UG (haftungsbeschränkt) &amp; Co. KG, abrufbar bzw. signierbar auf Anfrage an <a href="mailto:info@decisionmodels.io">info@decisionmodels.io</a>).
+        Es werden keine Kundeninhalte zu Trainingszwecken verwendet.
+      </p>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}

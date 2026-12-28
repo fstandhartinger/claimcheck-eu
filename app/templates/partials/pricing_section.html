@@ -1,0 +1,71 @@
+{% set is_en = (lang == 'en') %}
+<section id="pricing" class="section pricing-section">
+  <div class="section-head">
+    <span class="eyebrow">{{ 'Transparent Self-Serve Pricing' if is_en else 'Transparente Self-Serve-Preise' }}</span>
+    <h2>{{ 'Start free, scale to 500 or 2,500 monthly checks in 1 click' if is_en else 'Kostenlos testen — in 1 Klick auf Shop oder Agentur erweitern' }}</h2>
+    <p>{{ 'No enterprise demo wall. Monthly subscription via Stripe Checkout, cancel anytime. All prices excl. VAT (B2B).' if is_en else 'Ohne Demo-Termin und ohne Mindestlaufzeit. Monatliches Abo über Stripe Checkout, jederzeit kündbar. Alle Preise netto zzgl. USt. (B2B).' }}</p>
+  </div>
+
+  <div class="consent-bar">
+    <label class="checkbox-row">
+      <input type="checkbox" id="checkout-b2b-check">
+      <span>
+        {% if is_en %}
+          I confirm this subscription is for a business / commercial purpose (§ 14 BGB B2B) and accept the
+          <a href="/agb" target="_blank" rel="noopener">Terms &amp; DPA Notice (CC-B2B-1.0 / CC-AVV-1.0)</a>
+          including the non-legal-advice preflight scope.
+        {% else %}
+          Ich bestätige die Nutzung als Unternehmer (§ 14 BGB / B2B) und akzeptiere die
+          <a href="/agb" target="_blank" rel="noopener">AGB &amp; AVV-Hinweise (CC-B2B-1.0 / CC-AVV-1.0)</a>
+          inkl. Einordnung als Vorprüf-Werkzeug (keine Rechtsberatung).
+        {% endif %}
+      </span>
+    </label>
+    <div id="checkout-error" class="alert-box alert-error hidden" role="alert"></div>
+  </div>
+
+  <div class="pricing-grid">
+    <article class="price-card">
+      <div class="plan-tag">{{ 'Instant Check' if is_en else 'Sofort-Check' }}</div>
+      <h3>{{ 'Free' if is_en else 'Kostenlos' }}</h3>
+      <div class="price-figure">0 € <span>{{ '/ no login' if is_en else '/ ohne Login' }}</span></div>
+      <ul class="plan-features">
+        <li>{{ '1 shop URL scan or 3 product-copy checks (24h)' if is_en else '1 Shop-URL-Scan oder 3 Produkttext-Checks (24h)' }}</li>
+        <li>{{ 'Claim-by-claim EmpCo 2024/825 risk report' if is_en else 'Claim-für-Claim-Report nach EU-EmpCo 2024/825' }}</li>
+        <li>{{ 'EU-TEE processing (reax-1.5), zero-retention' if is_en else 'EU-TEE Verarbeitung (reax-1.5), Zero-Retention' }}</li>
+        <li>{{ 'Instant CSV & Markdown checklist export' if is_en else 'Sofort-Export als CSV- & Markdown-Prüfliste' }}</li>
+      </ul>
+      <a href="#scanner" class="btn btn-secondary btn-block">{{ 'Use Free Scanner Above' if is_en else 'Oben kostenlos prüfen' }}</a>
+    </article>
+
+    <article class="price-card featured">
+      <div class="plan-tag plan-tag-emerald">{{ 'For Online Shops' if is_en else 'Für Online-Shops' }}</div>
+      <h3>{{ 'Shop Plan' if is_en else 'Shop-Plan' }}</h3>
+      <div class="price-figure">29 € <span>{{ '/ month net' if is_en else '/ Monat netto' }}</span></div>
+      <ul class="plan-features">
+        <li>{{ 'Up to 500 product pages or ad texts / month' if is_en else 'Bis zu 500 Seiten oder Produkttexte pro Monat' }}</li>
+        <li>{{ 'Up to 20 claims evaluated per page/text' if is_en else 'Bis zu 20 Claims pro Seite/Text in einem Durchlauf' }}</li>
+        <li>{{ 'Saved review log & approval status tracking' if is_en else 'Prüfprotokoll & Freigabe-Status für Marketing/Recht' }}</li>
+        <li>{{ 'EU-TEE (reax-1.5) Zero-Retention + B2B VAT invoice' if is_en else 'EU-TEE (reax-1.5) Zero-Retention + ordentliche USt-Rechnung' }}</li>
+      </ul>
+      <button type="button" class="btn btn-primary btn-block checkout-btn" data-plan="shop" {{ '' if stripe_ready else 'disabled' }}>
+        {{ 'Start Shop Plan — €29/mo' if is_en else 'Shop-Plan starten — 29 €/Mo netto' }}
+      </button>
+    </article>
+
+    <article class="price-card">
+      <div class="plan-tag plan-tag-dark">{{ 'For Agencies & Teams' if is_en else 'Für Agenturen & Teams' }}</div>
+      <h3>{{ 'Agency Plan' if is_en else 'Agentur-Plan' }}</h3>
+      <div class="price-figure">79 € <span>{{ '/ month net' if is_en else '/ Monat netto' }}</span></div>
+      <ul class="plan-features">
+        <li>{{ 'Up to 2,500 product pages / copy checks / month' if is_en else 'Bis zu 2.500 Seiten/Texte pro Monat' }}</li>
+        <li>{{ 'Multi-client workspaces (separate client folders)' if is_en else 'Multi-Client-Workspaces (getrennte Kunden-Ordner)' }}</li>
+        <li>{{ 'Bulk batch scanner + CSV/CMS review export' if is_en else 'Serien-Batch-Prüfung + CSV/CMS-Export & Historie' }}</li>
+        <li>{{ 'EU-TEE (reax-1.5) Zero-Retention + B2B Reverse Charge' if is_en else 'EU-TEE (reax-1.5) Zero-Retention + EU-Reverse-Charge' }}</li>
+      </ul>
+      <button type="button" class="btn btn-dark btn-block checkout-btn" data-plan="agency" {{ '' if stripe_ready else 'disabled' }}>
+        {{ 'Start Agency Plan — €79/mo' if is_en else 'Agentur-Plan starten — 79 €/Mo netto' }}
+      </button>
+    </article>
+  </div>
+</section>

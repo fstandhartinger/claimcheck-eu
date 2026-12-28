@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="{{ lang }}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ title }}</title>
+  <meta name="description" content="{{ description }}">
+  <link rel="canonical" href="{{ canonical }}">
+  <link rel="alternate" hreflang="de" href="{{ de_alt }}">
+  <link rel="alternate" hreflang="en" href="{{ en_alt }}">
+  <link rel="alternate" hreflang="x-default" href="{{ cfg.base_url }}/">
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="ClaimCheck EU">
+  <meta property="og:title" content="{{ title }}">
+  <meta property="og:description" content="{{ description }}">
+  <meta property="og:url" content="{{ canonical }}">
+  <meta property="og:image" content="{{ og_image }}">
+  <meta property="og:locale" content="{{ 'en_US' if lang == 'en' else 'de_DE' }}">
+
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="{{ title }}">
+  <meta name="twitter:description" content="{{ description }}">
+  <meta name="twitter:image" content="{{ og_image }}">
+
+  <link rel="stylesheet" href="/static/style.css?v=1">
+
+  <script type="application/ld+json">{{ json_ld_app | safe }}</script>
+  {% if json_ld_faq %}
+  <script type="application/ld+json">{{ json_ld_faq | safe }}</script>
+  {% endif %}
+</head>
+<body data-lang="{{ lang }}" data-path="{{ path }}">
+  <header class="site-header">
+    <div class="container header-inner">
+      <a href="{{ '/eu-green-claims-checker' if lang == 'en' else '/' }}" class="brand" aria-label="ClaimCheck EU Home">
+        <span class="brand-mark" aria-hidden="true">✓</span>
+        <span class="brand-text">
+          <strong>ClaimCheck EU</strong>
+          <small>EmpCo 2024/825 Preflight</small>
+        </span>
+      </a>
+
+      <nav class="main-nav" aria-label="Primary Navigation">
+        {% if lang == 'en' %}
+          <a href="#scanner">Free Checker</a>
+          <a href="#pricing">Pricing</a>
+          <a href="#comparison">Compare</a>
+          <a href="/">Deutsch</a>
+        {% else %}
+          <a href="#scanner">Sofort-Check</a>
+          <a href="/de/empco-richtlinie-pruefen">EmpCo-Guide</a>
+          <a href="#pricing">Preise</a>
+          <a href="/eu-green-claims-checker">EN</a>
+        {% endif %}
+        {% if workspace %}
+          <a href="/workspace" class="btn btn-sm btn-secondary">Workspace ({{ workspace.plan | upper }})</a>
+        {% else %}
+          <a href="#scanner" class="btn btn-sm btn-primary">{{ 'Scan Free' if lang == 'en' else 'Kostenlos prüfen' }}</a>
+        {% endif %}
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    {% block content %}{% endblock %}
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-grid">
+      <div>
+        <div class="brand footer-brand">
+          <span class="brand-mark" aria-hidden="true">✓</span>
+          <strong>ClaimCheck EU</strong>
+        </div>
+        <p class="footer-note">
+          {% if lang == 'en' %}
+            EU Directive (EU) 2024/825 (EmpCo) marketing-copy preflight &amp; review workflow. Powered by Decision Models <code>reax-1.5</code> (EU-TEE, zero-retention). Preflight tool only — not legal advice.
+          {% else %}
+            EU-EmpCo (RL (EU) 2024/825) Vorprüf- &amp; Prüfworkflow für Online-Shops und Agenturen. Angetrieben von Decision Models <code>reax-1.5</code> (EU-TEE, Zero-Retention). Technisches Vorprüf-Werkzeug — keine Rechtsberatung.
+          {% endif %}
+        </p>
+      </div>
+
+      <div>
+        <h4>{{ 'EU-EmpCo Guides' if lang == 'en' else 'EU-EmpCo Ratgeber & Tools' }}</h4>
+        <ul class="footer-links">
+          <li><a href="/de/greenwashing-check-webseite">Greenwashing-Check Webseite (DE)</a></li>
+          <li><a href="/de/empco-richtlinie-pruefen">EU-EmpCo-Richtlinie 2024/825 prüfen (DE)</a></li>
+          <li><a href="/de/klimaneutral-werbung-pruefen">„Klimaneutral“-Werbung &amp; Siegel prüfen (DE)</a></li>
+          <li><a href="/eu-green-claims-checker">EU Green Claims Checker (EN)</a></li>
+        </ul>
+      </div>
+
+      <div>
+        <h4>{{ 'Product & Legal' if lang == 'en' else 'Produkt & Rechtliches' }}</h4>
+        <ul class="footer-links">
+          <li><a href="/workspace">{{ 'Shop / Agency Workspace' if lang == 'en' else 'Shop- / Agentur-Workspace' }}</a></li>
+          <li><a href="/impressum">Impressum (§ 5 DDG)</a></li>
+          <li><a href="/datenschutz">{{ 'Privacy & Zero-Retention' if lang == 'en' else 'Datenschutz & Zero-Retention' }}</a></li>
+          <li><a href="/agb">{{ 'B2B Terms & DPA Notice' if lang == 'en' else 'AGB & AVV-Hinweis (B2B)' }}</a></li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="container footer-bottom">
+      <span>© 2026 productivity-boost.com Betriebs UG (haftungsbeschränkt) &amp; Co. KG · Passau · USt-IdNr. DE296812612</span>
+      <span class="telemetry-control">
+        <label class="telemetry-toggle">
+          <input type="checkbox" id="telemetry-consent">
+          <span>{{ 'Allow anonymous funnel counters (no cookies, no text stored)' if lang == 'en' else 'Anonyme Funktionszähler erlauben (keine Cookies, keine Texte)' }}</span>
+        </label>
+      </span>
+    </div>
+  </footer>
+
+  <script>
+    window.CLAIMCHECK_EXAMPLES = {{ examples | tojson }};
+  </script>
+  <script src="/static/app.js?v=1" defer></script>
+</body>
+</html>
