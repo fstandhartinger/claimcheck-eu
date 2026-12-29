@@ -709,3 +709,43 @@ def test_legacy_checkout_keeps_workspace_on_the_cookie_host(tmp_path: Path) -> N
 
     assert old.post("/api/workspace/logout").status_code == 200
     assert old.get("/workspace", follow_redirects=False).status_code == 301
+
+
+def test_ses_smtp_takes_precedence_over_resend(tmp_path: Path) -> None:
+    ses_sent: list[tuple[str, str, str]] = []
+    resend_called = []
+
+    def mail_handler(request: httpx.Request) -> httpx.Response:
+        resend_called.append(request.url.path)
+        return httpx.Response(200, json={"id": "mail_resend"})
+
+    cfg = Settings(
+        dm_api_key="test-key",
+        stripe_secret_key="sk_test_dummy",
+        resend_api_key="re_test_dummy",
+        ses_smtp_user="AKIA_TEST",
+        ses_smtp_password="pw",
+        db_path=str(tmp_path / "ses.db"),
+        database_url="",
+        base_url="https://claimcheck.decisionmodels.io",
+    )
+    app = create_app(
+        cfg,
+        dm_transport=_make_dm_mock_transport(),
+        mail_transport=httpx.MockTransport(mail_handler),
+        ses_sender=lambda to, subj, body: ses_sent.append((to, subj, body)),
+    )
+    app.state.db.upsert_workspace_from_subscription(
+        stripe_session_id="cs_ses_1",
+        plan="shop",
+        stripe_customer_id="cus_ses_1",
+        stripe_subscription_id="sub_ses_1",
+        customer_email="buyer@firma.de",
+        subscription_status="active",
+    )
+    c = TestClient(app)
+    assert c.get("/healthz").json()["mail_configured"] is True
+    r = c.post("/api/workspace/magic-link", json={"email": "buyer@firma.de"})
+    assert r.status_code == 200
+    assert len(ses_sent) == 1 and ses_sent[0][0] == "buyer@firma.de"
+    assert len(resend_called) == 0

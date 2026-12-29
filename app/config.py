@@ -23,7 +23,11 @@ class Settings:
     stripe_webhook_secret: str = os.getenv("STRIPE_WEBHOOK_SECRET", "").strip()
 
     resend_api_key: str = os.getenv("RESEND_API_KEY", "").strip()
-    mail_from: str = os.getenv("MAIL_FROM", "ClaimCheck EU <login@mail.mintapis.com>").strip()
+    ses_smtp_host: str = os.getenv("SES_SMTP_HOST", "email-smtp.eu-central-1.amazonaws.com").strip() or "email-smtp.eu-central-1.amazonaws.com"
+    ses_smtp_port: int = int(os.getenv("SES_SMTP_PORT", "587"))
+    ses_smtp_user: str = os.getenv("SES_SMTP_USER", "").strip()
+    ses_smtp_password: str = os.getenv("SES_SMTP_PASSWORD", "").strip()
+    mail_from: str = os.getenv("MAIL_FROM", "ClaimCheck EU <login@mail.decisionmodels.io>").strip()
 
     session_secret: str = os.getenv("SESSION_SECRET", "") or secrets.token_hex(32)
     rate_limit_salt: str = os.getenv("RATE_LIMIT_SALT", "") or secrets.token_hex(16)

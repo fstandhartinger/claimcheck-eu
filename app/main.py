@@ -9,13 +9,16 @@ import json
 import logging
 import math
 import re
+import smtplib
+import ssl
 import time
 import uuid
 from collections import defaultdict
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from email.message import EmailMessage
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import httpx
 from fastapi import FastAPI, Form, HTTPException, Request, Response
@@ -244,6 +247,21 @@ def _req_is_en(request: Request, explicit_lang: str = "") -> bool:
     return al.startswith("en") and not al.startswith("de")
 
 
+def _send_ses_smtp(cfg: Settings, to_addr: str, subject: str, body: str) -> None:
+    if any(ch in to_addr for ch in "\r\n ,;<>") or "@" not in to_addr:
+        raise ValueError("invalid_recipient")
+    msg = EmailMessage()
+    msg["From"] = cfg.mail_from
+    msg["To"] = to_addr
+    msg["Reply-To"] = "info@decisionmodels.io"
+    msg["Subject"] = subject
+    msg.set_content(body)
+    with smtplib.SMTP(cfg.ses_smtp_host, cfg.ses_smtp_port, timeout=15) as server:
+        server.starttls(context=ssl.create_default_context())
+        server.login(cfg.ses_smtp_user, cfg.ses_smtp_password)
+        server.send_message(msg)
+
+
 def create_app(
     settings: Settings | None = None,
     *,
@@ -251,6 +269,7 @@ def create_app(
     fetch_transport: httpx.AsyncBaseTransport | None = None,
     stripe_transport: httpx.AsyncBaseTransport | None = None,
     mail_transport: httpx.AsyncBaseTransport | None = None,
+    ses_sender: Callable[[str, str, str], None] | None = None,
 ) -> FastAPI:
     cfg = settings or get_settings()
     db = AppDB(cfg.db_path, database_url=cfg.database_url)
@@ -613,7 +632,7 @@ def create_app(
             "storage": "postgres" if db.is_pg else "sqlite",
             "api_configured": bool(cfg.dm_api_key),
             "stripe_configured": bool(cfg.stripe_secret_key),
-            "mail_configured": bool(cfg.resend_api_key),
+            "mail_configured": bool((cfg.ses_smtp_user and cfg.ses_smtp_password) or cfg.resend_api_key),
         }
 
     @app.api_route("/favicon.ico", methods=["GET", "HEAD"], include_in_schema=False)
@@ -918,8 +937,22 @@ def create_app(
 
         token = db.create_magic_link(ws["id"], ttl_seconds=900)
         login_url = f"{cfg.base_url}/workspace/login?token={token}"
+        subject = "Ihr Einmal-Anmeldelink für ClaimCheck EU" if not is_en else "Your ClaimCheck EU one-time sign-in link"
+        body_text = (
+            f"Hallo,\n\nhier ist Ihr Einmal-Anmeldelink für Ihren ClaimCheck EU Workspace (15 Minuten gültig):\n\n{login_url}\n\n"
+            "Falls Sie diesen Link nicht angefordert haben, können Sie diese E-Mail ignorieren.\n"
+            "ClaimCheck EU · productivity-boost.com Betriebs UG (haftungsbeschränkt) & Co. KG"
+        )
 
-        if cfg.resend_api_key:
+        if (cfg.ses_smtp_user and cfg.ses_smtp_password) or ses_sender is not None:
+            try:
+                if ses_sender is not None:
+                    ses_sender(email, subject, body_text)
+                else:
+                    await asyncio.to_thread(_send_ses_smtp, cfg, email, subject, body_text)
+            except (smtplib.SMTPException, OSError, ValueError):
+                logger.warning("magic_link_mail_ses_error")
+        elif cfg.resend_api_key:
             try:
                 async with httpx.AsyncClient(timeout=15.0, transport=mail_transport) as client:
                     rm = await client.post(
@@ -932,12 +965,8 @@ def create_app(
                         json={
                             "from": cfg.mail_from,
                             "to": [email],
-                            "subject": "Ihr Einmal-Anmeldelink für ClaimCheck EU" if not is_en else "Your ClaimCheck EU one-time sign-in link",
-                            "text": (
-                                f"Hallo,\n\nhier ist Ihr Einmal-Anmeldelink für Ihren ClaimCheck EU Workspace (15 Minuten gültig):\n\n{login_url}\n\n"
-                                "Falls Sie diesen Link nicht angefordert haben, können Sie diese E-Mail ignorieren.\n"
-                                "ClaimCheck EU · productivity-boost.com Betriebs UG (haftungsbeschränkt) & Co. KG"
-                            ),
+                            "subject": subject,
+                            "text": body_text,
                         },
                     )
                     if rm.status_code >= 400:

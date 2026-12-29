@@ -90,8 +90,8 @@
         (Dublin, Irland) sowie ggf. Stripe, Inc. (USA; abgesichert durch EU-US Data Privacy Framework und EU-Standardvertragsklauseln).
         Zur Bereitstellung des Workspaces speichern wir in unserer EU-Datenbank (Hetzner): Abo-E-Mail-Adresse, Stripe-Kunden- und Abo-ID,
         gewählten Plan, monatlichen Verbrauchszähler, vom Kunden angelegte Ordnernamen, Artikel-Bezeichnungen, aggregierte Trefferzähler,
-        Freigabe-Status sowie den Nachweis der B2B-AGB/AVV-Zustimmung. Einmal-Anmeldelinks werden per <strong>Resend</strong> (E-Mail-Versand)
-        übermittelt und sind 15 Minuten gültig.
+        Freigabe-Status sowie den Nachweis der B2B-AGB/AVV-Zustimmung. Einmal-Anmeldelinks werden per <strong>Amazon Simple Email Service (AWS EMEA SARL, Region Frankfurt / eu-central-1)</strong>
+        bzw. übergangsweise Resend übermittelt und sind 15 Minuten gültig.
       </p>
       <p>
         <strong>Speicherfristen:</strong> Workspace-Metadaten (Ordner, Protokoll-Einträge, Kontodaten) werden nach Vertragsende innerhalb von 30 Tagen
@@ -112,7 +112,7 @@
         <li>Hetzner Online GmbH (EU-Hosting &amp; Datenbankbetrieb)</li>
         <li>Decision Models / productivity-boost.com Betriebs UG (haftungsbeschränkt) &amp; Co. KG (EU-TEE Inferenz <code>reax-1.5</code>)</li>
         <li>Stripe Payments Europe, Ltd. / Stripe, Inc. (Zahlungsabwicklung, Rechnungen &amp; Kundenportal)</li>
-        <li>Resend, Inc. (Versand von Einmal-Anmeldelinks bei Workspace-Login; EU-Standardvertragsklauseln)</li>
+        <li>Amazon Web Services EMEA SARL, Luxemburg (Amazon SES, Region Frankfurt / eu-central-1; Versand von Einmal-Anmeldelinks bei Workspace-Login; EU-Standardvertragsklauseln; übergangsweise Resend, Inc.)</li>
       </ul>
 
       <h2>8. Betroffenenrechte</h2>
@@ -179,7 +179,7 @@
         <li><strong>Arten personenbezogener Daten &amp; Kategorien betroffener Personen:</strong> Geschäftliche Kontaktdaten von Ansprechpartnern des Kunden (E-Mail-Adresse für Login/Abrechnung, Rechnungsdaten), ggf. in Kunden-Ordnernamen oder Artikel-Notizen enthaltene Namen sowie ausnahmsweise versehentlich in eingereichten Prüftexten enthaltene Angaben zu Kunden, Mitarbeitern oder Ansprechpartnern.</li>
         <li><strong>Weisungsbindung &amp; Vertraulichkeit (Art. 28 Abs. 3 lit. a, b):</strong> Der Anbieter verarbeitet Daten ausschließlich auf dokumentierte Weisung des Kunden (Bedienung der App / schriftliche Einzelweisung), informiert den Kunden bei rechtswidrigen Weisungen und verpflichtet alle eingesetzten Personen zur Vertraulichkeit. Kein Training auf Kundeninhalten.</li>
         <li><strong>Technische und organisatorische Maßnahmen (Art. 28 Abs. 3 lit. c, Art. 32 DSGVO):</strong> TLS-Verschlüsselung, attestierte EU-TEE-Inferenz (<code>reax-1.5</code>), Zero-Retention für Prüftexte, rollengetrennte EU-Datenbank (Hetzner Deutschland), signierte HttpOnly-Sitzungen, 14-Tage-Log-Rotation.</li>
-        <li><strong>Unterauftragsverarbeiter (Art. 28 Abs. 3 lit. d, Abs. 2):</strong> Allgemeine Genehmigung für Hetzner Online GmbH (EU-Hosting/DB), Decision Models EU-TEE-Infrastruktur (EU-Rechenzentren) sowie Resend, Inc. (Einmal-Login-Mail, EU-SCCs). Wesentliche Änderungen werden mindestens 7 Tage vorab per E-Mail angekündigt; dem Kunden steht ein begründetes Widerspruchsrecht (mit Kündigungsrecht bei ungelöstem Widerspruch) zu.</li>
+        <li><strong>Unterauftragsverarbeiter (Art. 28 Abs. 3 lit. d, Abs. 2):</strong> Allgemeine Genehmigung für Hetzner Online GmbH (EU-Hosting/DB), Decision Models EU-TEE-Infrastruktur (EU-Rechenzentren) sowie Amazon Web Services EMEA SARL (Amazon SES, Region Frankfurt / eu-central-1; Einmal-Login-Mail, EU-SCCs; übergangsweise Resend, Inc.). Wesentliche Änderungen werden mindestens 7 Tage vorab per E-Mail angekündigt; dem Kunden steht ein begründetes Widerspruchsrecht (mit Kündigungsrecht bei ungelöstem Widerspruch) zu.</li>
         <li><strong>Unterstützung bei Betroffenenrechten (Art. 28 Abs. 3 lit. e):</strong> Der Anbieter unterstützt den Kunden angesichts der Art der Verarbeitung nach Möglichkeit mit geeigneten technischen und organisatorischen Maßnahmen bei der Beantwortung von Anträgen auf Wahrnehmung der Rechte nach Kapitel III DSGVO (Auskunft, Berichtigung, Löschung, Datenübertragbarkeit).</li>
         <li><strong>Unterstützung bei Art. 32–36 DSGVO &amp; Meldepflicht (Art. 28 Abs. 3 lit. f):</strong> Der Anbieter unterstützt den Kunden bei der Einhaltung der Pflichten aus Art. 32 bis 36 DSGVO (Datensicherheit, Datenschutz-Folgenabschätzung, vorherige Konsultation) und meldet Verletzungen des Schutzes personenbezogener Daten unverzüglich, spätestens binnen 48 Stunden nach Kenntnisnahme.</li>
         <li><strong>Rückgabe oder Löschung nach Wahl des Kunden (Art. 28 Abs. 3 lit. g):</strong> Nach Abschluss der Erbringung der Verarbeitungsleistungen gibt der Anbieter nach Wahl des Kunden alle gespeicherten Workspace-Daten heraus (jederzeit per CSV-Export oder auf Anforderung per E-Mail) oder löscht diese einschließlich vorhandener Kopien spätestens binnen 30 Tagen nach Vertragsende, sofern keine Unions- oder mitgliedstaatliche Aufbewahrungspflicht besteht.</li>
